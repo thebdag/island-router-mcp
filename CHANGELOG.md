@@ -37,6 +37,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 - **Progressive MCP tool calling** — `island_actions` catalog/describe; invoke tools take `params` instead of every action field
 
 ### Security
+- Bumped transitive `vite` to 8.4.0, `hono` to 4.13.23, and `@hono/node-server` to 2.1.11 so Aikido open-source findings on those packages clear
+- Upgraded `zod` from 3.25.76 to 4.6.7 (`z.record` now takes an explicit string key schema) to clear GHSA-mrhx-c7xc-m3w5
 - Removed unused `puppeteer` and upgraded `@modelcontextprotocol/sdk`, `axi-sdk-js`, `zod`, and `vitest` so known dependency advisories clear
 - Inventory and private-key file reads stay inside the working directory or home directory
 - Firmware update URL is allowlisted and passed as a separate argument
