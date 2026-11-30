@@ -53,6 +53,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 - Fixed firmware version parser in `src/parsers/system.ts` to strip redundant prefix tokens so version strings like `4.1` and `2.3.2` parse cleanly without trailing `version` prefixes.
 
 ### Removed
+- **PostHog telemetry, OTLP logs, and the destructive-action feature flag**: Removed product analytics, the OpenTelemetry log exporter, and `island-allow-destructive-configure`. `update`, `clear_update`, and `delete_vlan` stay available and are guarded only by MCP `confirmation_phrase: apply_change` and AXI `--confirm`.
 - **Non-Island skills**: Purged generic and cloud skills (`skill-finops-gcp`, `skill-mcp-orchestrator`, `skill-mcp-builder`, `skill-meta-pipeline`, `skill-knowledge-harvester`, `skill-homelab-pi`) and sanitized all remaining skills and documentation to be strictly Island Router-specific.
 
 ### Changed

@@ -14,10 +14,13 @@ export async function withSession<T>(
   device: DeviceConfig,
   fn: (session: ShellSession) => Promise<T>,
 ): Promise<T> {
-  const session = await openSession(device);
+  let session: ShellSession | undefined;
   try {
+    session = await openSession(device);
     return await fn(session);
   } finally {
-    closeSession(session);
+    if (session) {
+      closeSession(session);
+    }
   }
 }
