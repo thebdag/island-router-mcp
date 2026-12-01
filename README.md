@@ -21,6 +21,14 @@ npx island-router-mcp
 
 The guided installer validates your Island Router SSH connection (`show version`), saves `~/.island-router/devices.json` and `0600` `~/.island-router/.env` (safely quoting special-character passwords), wires Cursor / Claude Desktop / Antigravity MCP configs with automatic timestamped backups, installs `island-axi` SessionStart hooks, and optionally sets up a local Docker Grafana/Loki/Promtail observability stack (or connects to an existing receiver) with customizable `show history` traffic ETL and custom monitoring panels.
 
+Published npm binaries:
+
+| Binary | Role | Example |
+| --- | --- | --- |
+| `island-router-mcp` | Guided interactive setup wizard (default `npx` bin) | `npx island-router-mcp` |
+| `island-axi` | Non-interactive agent CLI (TOON output) | `npx -y -p island-router-mcp island-axi status` |
+| `island-mcp-server` | Non-interactive MCP stdio server | `npx -y -p island-router-mcp island-mcp-server` |
+
 ### Manual / from source
 
 ```bash
@@ -109,7 +117,7 @@ Syslog `level` is a number 0–7. Config runs from the global prompt (`end` leav
 
 ## Safety
 
-Reads run allowlisted `show` commands. Writes check MAC, IP, and hostname values before SSH. Secrets stay in env or `devices.json`.
+Reads run allowlisted `show` commands. Writes check MAC, IP, and hostname values before SSH. Router passwords and Grafana admin passwords stay in `0600` `.env` (never written to `devices.json` or printed to stdout/stderr). The package runs strictly local-first with zero third-party telemetry.
 
 ## Skills
 
