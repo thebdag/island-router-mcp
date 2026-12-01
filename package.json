@@ -51,7 +51,7 @@
     "prepublishOnly": "npm run typecheck && npm run build && npm test && npm run verify:invariants"
   },
   "dependencies": {
-    "@clack/prompts": "^0.10.1",
+    "@clack/prompts": "^1.9.0",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "axi-sdk-js": "^0.1.13",
     "dotenv": "^17.4.0",
