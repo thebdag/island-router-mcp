@@ -1,0 +1,261 @@
+/**
+ * installer/steps/storage.ts — Confined, atomic, idempotent storage for
+ * `~/.island-router/devices.json` and `0600` `.env` (REQ-002, REQ-011,
+ * REQ-NFR-002, REQ-NFR-003, REQ-ERR-005).
+ */
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import type { DeviceConfig } from "../../islandSsh.js";
+import { resolveLocalPath } from "../../safePath.js";
+
+export interface ExistingConfigState {
+  exists: boolean;
+  configRoot: string;
+  devicesPath: string;
+  envPath: string;
+  observabilityDir: string;
+  existingDevices: DeviceConfig[];
+}
+
+export interface AtomicWriteHooks {
+  writeFileSync?: typeof fs.writeFileSync;
+  renameSync?: typeof fs.renameSync;
+}
+
+const SPECIAL_ENV_CHAR_RE = /[!@^&\s#$"`\\;]/;
+
+/**
+ * Format an environment variable value safely for `.env` files.
+ * Values containing `!`, `@`, `^`, `&`, or whitespace are single-quoted per
+ * CODING-STANDARDS.md and REQ-011.
+ */
+export function formatEnvValue(value: string): string {
+  if (value.length === 0) {
+    return "''";
+  }
+  if (value.includes("'")) {
+    const escaped = value
+      .replace(/\\/g, "\\\\")
+      .replace(/"/g, '\\"')
+      .replace(/\$/g, "\\$");
+    return `"${escaped}"`;
+  }
+  if (SPECIAL_ENV_CHAR_RE.test(value)) {
+    return `'${value}'`;
+  }
+  return value;
+}
+
+/** Validate and create the configuration root directory with 0700 POSIX mode. */
+export function ensureConfigRoot(
+  configRoot: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const resolved = resolveLocalPath(configRoot, "config directory");
+  fs.mkdirSync(resolved, { recursive: true, mode: 0o700 });
+  if (platform !== "win32") {
+    fs.chmodSync(resolved, 0o700);
+  }
+  return resolved;
+}
+
+/**
+ * Atomically write `content` to `targetPath` by creating a sibling temporary
+ * file and renaming it into place (`REQ-ERR-005`). Cleans up any temp file on error.
+ */
+export function atomicWriteFileSync(
+  targetPath: string,
+  content: string,
+  options?: {
+    mode?: number;
+    platform?: NodeJS.Platform;
+    hooks?: AtomicWriteHooks;
+  },
+): void {
+  const dir = path.dirname(targetPath);
+  fs.mkdirSync(dir, { recursive: true });
+
+  const suffix = `${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  const tmpPath = `${targetPath}.${suffix}`;
+  const writeFn = options?.hooks?.writeFileSync ?? fs.writeFileSync;
+  const renameFn = options?.hooks?.renameSync ?? fs.renameSync;
+  const platform = options?.platform ?? process.platform;
+
+  try {
+    writeFn(tmpPath, content, {
+      encoding: "utf8",
+      mode: options?.mode,
+    });
+    if (options?.mode !== undefined && platform !== "win32") {
+      fs.chmodSync(tmpPath, options.mode);
+    }
+    renameFn(tmpPath, targetPath);
+    if (options?.mode !== undefined && platform !== "win32") {
+      fs.chmodSync(targetPath, options.mode);
+    }
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath);
+      }
+    } catch {
+      // Best-effort cleanup of temp file
+    }
+    throw err;
+  }
+}
+
+/** Sanitize a DeviceConfig so plaintext secrets are never serialized into devices.json. */
+export function sanitizeDeviceEntry(device: DeviceConfig): DeviceConfig {
+  const sanitized: DeviceConfig = {
+    id: device.id,
+    host: device.host,
+    port: device.port,
+    username: device.username,
+    authMethod: device.authMethod,
+  };
+  if (device.authMethod === "key" && device.privateKeyPath) {
+    sanitized.privateKeyPath = device.privateKeyPath;
+  }
+  if (device.description) {
+    sanitized.description = device.description;
+  }
+  return sanitized;
+}
+
+/** Read existing devices from `devicesPath`, returning an empty array if missing/unreadable. */
+export function readExistingDevices(devicesPath: string): DeviceConfig[] {
+  if (!fs.existsSync(devicesPath)) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(devicesPath, "utf8")) as unknown;
+    return Array.isArray(parsed) ? (parsed as DeviceConfig[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Detect pre-existing installer configuration under `configRoot` (REQ-NFR-002). */
+export function detectExistingConfig(configRoot: string): ExistingConfigState {
+  const resolved = resolveLocalPath(configRoot, "config directory");
+  const devicesPath = path.join(resolved, "devices.json");
+  const envPath = path.join(resolved, ".env");
+  const observabilityDir = path.join(resolved, "observability");
+  const exists = fs.existsSync(devicesPath) || fs.existsSync(envPath);
+  const existingDevices = readExistingDevices(devicesPath);
+
+  return {
+    exists,
+    configRoot: resolved,
+    devicesPath,
+    envPath,
+    observabilityDir,
+    existingDevices,
+  };
+}
+
+/** Idempotently upsert a device entry into `<configRoot>/devices.json`. */
+export function upsertDeviceInventory(
+  devicesPath: string,
+  device: DeviceConfig,
+  platform: NodeJS.Platform = process.platform,
+): DeviceConfig[] {
+  const safePath = resolveLocalPath(devicesPath, "devices.json path");
+  const clean = sanitizeDeviceEntry(device);
+  const existing = readExistingDevices(safePath);
+
+  const next: DeviceConfig[] = [];
+  let replaced = false;
+  for (const item of existing) {
+    if (item.id === clean.id) {
+      if (!replaced) {
+        next.push(clean);
+        replaced = true;
+      }
+    } else {
+      next.push(sanitizeDeviceEntry(item));
+    }
+  }
+  if (!replaced) {
+    next.push(clean);
+  }
+
+  atomicWriteFileSync(safePath, `${JSON.stringify(next, null, 2)}\n`, { platform });
+  return next;
+}
+
+/**
+ * Idempotently upsert key/value pairs in `<configRoot>/.env` with 0600 permissions.
+ * Preserves unrelated keys and comments without duplicating keys on re-runs.
+ */
+export function upsertEnvFile(
+  envPath: string,
+  updates: Record<string, string | null | undefined>,
+  platform: NodeJS.Platform = process.platform,
+): void {
+  const safePath = resolveLocalPath(envPath, ".env path");
+  const existingContent = fs.existsSync(safePath) ? fs.readFileSync(safePath, "utf8") : "";
+  const lines = existingContent.length > 0 ? existingContent.split(/\r?\n/) : [];
+  // Remove trailing empty line from split so we control final newline cleanly
+  if (lines.length > 0 && lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+
+  const pendingKeys = new Map<string, string | null>();
+  for (const [key, val] of Object.entries(updates)) {
+    if (val !== undefined) {
+      pendingKeys.set(key, val);
+    }
+  }
+
+  const seen = new Set<string>();
+  const outputLines: string[] = [];
+
+  for (const line of lines) {
+    const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line);
+    if (!match) {
+      outputLines.push(line);
+      continue;
+    }
+    const key = match[1]!;
+    if (seen.has(key)) {
+      // Deduplicate any previously duplicated key
+      continue;
+    }
+    seen.add(key);
+
+    if (!pendingKeys.has(key)) {
+      outputLines.push(line);
+      continue;
+    }
+
+    const nextVal = pendingKeys.get(key);
+    pendingKeys.delete(key);
+    if (nextVal !== null && nextVal !== undefined) {
+      outputLines.push(`${key}=${formatEnvValue(nextVal)}`);
+    }
+  }
+
+  for (const [key, val] of pendingKeys.entries()) {
+    if (val !== null) {
+      outputLines.push(`${key}=${formatEnvValue(val)}`);
+    }
+  }
+
+  const serialized = `${outputLines.join("\n")}\n`;
+  atomicWriteFileSync(safePath, serialized, { mode: 0o600, platform });
+}
+
+/** Remove prior installer artifacts inside `configRoot` for a Fresh Reset run. */
+export function resetConfigRoot(configRoot: string): void {
+  const resolved = resolveLocalPath(configRoot, "config directory");
+  for (const target of ["devices.json", ".env", "observability"]) {
+    const full = path.join(resolved, target);
+    if (fs.existsSync(full)) {
+      fs.rmSync(full, { recursive: true, force: true });
+    }
+  }
+}

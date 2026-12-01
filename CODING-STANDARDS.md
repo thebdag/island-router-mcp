@@ -20,10 +20,11 @@ Development conventions for the Island Router MCP Server + `island-axi` CLI.
 src/
   core/                 # ★ Shared router actions (source of truth)
   server.ts             # Thin MCP adapter — progressive meta-tools
-  devices.ts            # Shared device inventory loader
+  devices.ts            # Shared device inventory loader (cwd + ~/.island-router fallback)
   allowedCommands.ts    # Shared show allowlist
   islandSsh.ts          # SSH session lifecycle — no business logic
-  cli/                  # island-axi presentation (TOON, help, flags)
+  cli/                  # island-axi presentation + install.ts entrypoint
+  installer/            # Guided interactive onboarding wizard (strictly separate from operational AXI/MCP)
   parsers/              # Pure CLI → typed data
 ```
 
@@ -265,19 +266,21 @@ Keep `.agent/skills/island-axi/SKILL.md` and `skills/island-axi/SKILL.md` identi
 ## Dependencies
 
 - Keep dependencies minimal. Current stack:
+  - `@clack/prompts` — lightweight interactive prompts for the guided installer
   - `@modelcontextprotocol/sdk` — MCP protocol
   - `axi-sdk-js` — AXI CLI runner / TOON / hooks
+  - `picocolors` — minimal terminal styling
   - `ssh2` — SSH client
   - `zod` — schema validation
-  - `dotenv` — `.env` for local development
-- Avoid HTTP frameworks, ORMs, or utility libraries unless strictly necessary.
+  - `dotenv` — `.env` for local development & `~/.island-router/.env` fallback
+- Avoid HTTP frameworks, ORMs, telemetry SDKs, or utility libraries unless strictly necessary.
 - Pin major versions in `package.json` (e.g., `^1.18.0`, not `*`).
 
 ## Environment Variables
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `ISLAND_DEVICE_INVENTORY` | Path to `devices.json` | `./devices.json` |
+| `ISLAND_DEVICE_INVENTORY` | Path to `devices.json` | `./devices.json`, then `~/.island-router/devices.json` |
 | `ROUTER_PASS` | Fallback password (when no key auth) — quote if contains `!^&@` | — |
 | `ROUTER_IP` | Fallback host (preferred) | `192.168.2.1` |
 | `ROUTER_HOST` | Fallback host (legacy alias) | `192.168.2.1` |

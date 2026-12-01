@@ -16,19 +16,21 @@ Prefer this over raw SSH, ad-hoc expect scripts, **and MCP** for agent shell wor
 You do not need island-axi installed globally — invoke with:
 
 ```sh
+# one-step guided setup (creates ~/.island-router/devices.json + .env):
+npx island-router-mcp
 # after npm install && npm run build in this repo:
 node build/cli/island-axi.js <command>
 # or npm link / PATH install:
 island-axi <command>
 # or via npm bin without global install:
-npx -y -p island-mcp-server island-axi <command>
+npx -y -p island-router-mcp island-axi <command>
 ```
 
 If output shows a follow-up starting with `island-axi`, run the same binary form you used above.
 
 ## Requirements
 
-- `devices.json` (from `devices.example.json`) **or** `ROUTER_IP` + `ROUTER_PASS` / `ROUTER_KEY`
+- `~/.island-router/devices.json` (via `npx island-router-mcp`), `./devices.json` (from `devices.example.json`), **or** `ROUTER_IP` + `ROUTER_PASS` / `ROUTER_KEY`
 - Network SSH access to the Island Router (firmware 2.3.2 - 4.1 CLI model)
 
 ## When to use

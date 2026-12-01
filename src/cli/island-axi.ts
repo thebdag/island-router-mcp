@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runAxiCli } from "axi-sdk-js";
-import "dotenv/config";
+import { loadDefaultEnv } from "../devices.js";
 
 import { COMMAND_HELP, TOP_LEVEL_HELP } from "./help.js";
 import { homeCommand } from "./home.js";
@@ -41,10 +41,12 @@ function readVersion(): string {
   }
 }
 
+loadDefaultEnv();
+
 await runAxiCli({
   description: "Query and configure Island Routers over SSH with token-efficient TOON output",
   version: readVersion(),
-  packageName: "island-mcp-server",
+  packageName: "island-router-mcp",
   topLevelHelp: TOP_LEVEL_HELP,
   getCommandHelp: (command) => COMMAND_HELP[command] ?? null,
   resolveContext: () => createContext(),

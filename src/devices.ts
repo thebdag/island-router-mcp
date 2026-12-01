@@ -3,16 +3,53 @@
  */
 
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import dotenv from "dotenv";
 import type { DeviceConfig } from "./islandSsh.js";
 import { PathAccessError, resolveLocalPath } from "./safePath.js";
 
-export function resolveInventoryPath(inventoryPath?: string): string {
-  const raw = inventoryPath ?? process.env["ISLAND_DEVICE_INVENTORY"] ?? "devices.json";
-  const resolved = resolveLocalPath(raw, "inventory path");
-  if (!resolved.endsWith(".json")) {
-    throw new PathAccessError("inventory path must be a .json file");
+/** Default persistent configuration root created by the guided installer. */
+export function getDefaultConfigRoot(): string {
+  return path.join(os.homedir(), ".island-router");
+}
+
+/**
+ * Load `.env` from cwd first, then fall back to `~/.island-router/.env`.
+ * Existing process environment variables and cwd `.env` take precedence.
+ */
+export function loadDefaultEnv(): void {
+  const cwdEnv = path.resolve(".env");
+  if (fs.existsSync(cwdEnv)) {
+    dotenv.config({ path: cwdEnv, quiet: true });
   }
-  return resolved;
+  const homeEnv = path.join(getDefaultConfigRoot(), ".env");
+  if (homeEnv !== cwdEnv && fs.existsSync(homeEnv)) {
+    dotenv.config({ path: homeEnv, quiet: true });
+  }
+}
+
+export function resolveInventoryPath(inventoryPath?: string): string {
+  const explicit = inventoryPath ?? process.env["ISLAND_DEVICE_INVENTORY"];
+  if (explicit) {
+    const resolved = resolveLocalPath(explicit, "inventory path");
+    if (!resolved.endsWith(".json")) {
+      throw new PathAccessError("inventory path must be a .json file");
+    }
+    return resolved;
+  }
+
+  const cwdInventory = resolveLocalPath("devices.json", "inventory path");
+  if (fs.existsSync(cwdInventory)) {
+    return cwdInventory;
+  }
+
+  const homeInventory = path.join(getDefaultConfigRoot(), "devices.json");
+  if (fs.existsSync(homeInventory)) {
+    return resolveLocalPath(homeInventory, "inventory path");
+  }
+
+  return cwdInventory;
 }
 
 function readInventory(filePath: string): string {

@@ -38,16 +38,21 @@ island-router-mcp/
 │   ├── devices.ts            # Shared inventory
 │   ├── allowedCommands.ts    # Shared show allowlist (edit once)
 │   ├── islandSsh.ts          # SSH interactive shell
-│   ├── cli/                  # island-axi presentation layer
+│   ├── cli/                  # island-axi presentation + guided installer bin
 │   │   ├── island-axi.ts
+│   │   ├── install.ts        # default npx bin (`npx island-router-mcp`)
 │   │   ├── home.ts, help.ts, args.ts, format.ts, session.ts
 │   │   └── commands/         # AXI wrappers around core
+│   ├── installer/            # One-step guided installer (UI, adapters, steps, templates)
+│   │   ├── index.ts, ui.ts, prompts.ts
+│   │   ├── steps/            # router, storage, aiClients, axiHooks, grafana
+│   │   └── templates/        # observability.ts (Loki/Promtail/Grafana/Compose)
 │   └── parsers/              # Pure CLI → typed data
 │
 ├── test/                     # vitest (no live router required)
 ├── devices.example.json
 ├── devices.json              # gitignored
-├── package.json              # bins: island-mcp-server, island-axi
+├── package.json              # bins: island-router-mcp, island-mcp-server, island-axi
 └── build/                    # tsc output (gitignored)
 ```
 
@@ -56,6 +61,7 @@ island-router-mcp/
 | File | Role | Run |
 | --- | --- | --- |
 | `src/core/` | Shared router actions | imported |
+| `src/cli/install.ts` | Guided installer (default `npx` bin) | `npx island-router-mcp` / `node build/cli/install.js` |
 | `src/cli/island-axi.ts` | AXI CLI (primary for agents) | `node build/cli/island-axi.js` |
 | `src/server.ts` | Thin MCP adapter | `npm start` / `node build/server.js` |
 | `src/devices.ts` | Inventory load | imported |

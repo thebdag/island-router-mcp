@@ -13,8 +13,9 @@ import {
 export async function withSession<T>(
   device: DeviceConfig,
   fn: (session: ShellSession) => Promise<T>,
+  password?: string,
 ): Promise<T> {
-  const session = await openSession(device);
+  const session = await openSession(device, password);
   try {
     return await fn(session);
   } finally {

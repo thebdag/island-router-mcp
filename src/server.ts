@@ -12,12 +12,16 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import fs from "node:fs";
-import "dotenv/config";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { posthog } from "./posthog.js";
-import { logMcpLifecycle, shutdownPosthogLogs } from "./posthogLogs.js";
 import type { DeviceConfig } from "./islandSsh.js";
-import { getDeviceOrThrow as lookupDevice, loadDevices, resolveInventoryPath } from "./devices.js";
+import {
+  getDeviceOrThrow as lookupDevice,
+  loadDefaultEnv,
+  loadDevices,
+  resolveInventoryPath,
+} from "./devices.js";
 import {
   ActionCatalogError,
   CONFIGURE_ACTIONS,
@@ -33,6 +37,19 @@ import {
   type QueryParams,
 } from "./core/index.js";
 
+loadDefaultEnv();
+
+function readPackageVersion(): string {
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const pkg = JSON.parse(fs.readFileSync(path.join(here, "../package.json"), "utf8"));
+    return typeof pkg.version === "string" ? pkg.version : "0.6.0";
+  } catch {
+    return "0.6.0";
+  }
+}
+
+const serverVersion = readPackageVersion();
 const inventoryPath = resolveInventoryPath();
 const devices: DeviceConfig[] = loadDevices(inventoryPath);
 if (!fs.existsSync(inventoryPath)) {
@@ -66,7 +83,7 @@ const ParamsRecord = z
 
 const server = new McpServer({
   name: "island-router-mcp",
-  version: "0.5.0",
+  version: serverVersion,
 });
 
 server.tool(
@@ -74,10 +91,6 @@ server.tool(
   "List all configured Island Router devices. No SSH needed.",
   {},
   () => {
-    posthog?.capture({
-      event: "island_devices_listed",
-      properties: { device_count: devices.length },
-    });
     return text(
       devices.map(({ id, host, port, description }) => ({
         id,
@@ -108,30 +121,12 @@ server.tool(
       .describe("If set, return the full schema and example for this action"),
   },
   ({ query, kind, action }) => {
-    const properties = {
-      view: action ? "detail" : "catalog",
-      has_filter: Boolean(query || kind),
-    };
     try {
       if (action) {
-        const response = text(formatDescribe(describeAction(action)));
-        posthog?.capture({
-          event: "island_actions_viewed",
-          properties: { ...properties, outcome: "success" },
-        });
-        return response;
+        return text(formatDescribe(describeAction(action)));
       }
-      const response = text(listActions({ query, kind }));
-      posthog?.capture({
-        event: "island_actions_viewed",
-        properties: { ...properties, outcome: "success" },
-      });
-      return response;
+      return text(listActions({ query, kind }));
     } catch (err) {
-      posthog?.capture({
-        event: "island_actions_viewed",
-        properties: { ...properties, outcome: "error" },
-      });
       return asErrorPayload(action ?? "", err);
     }
   },
@@ -151,10 +146,6 @@ server.tool(
       const picked = pickActionParams(spec, params);
       const dev = getDeviceOrThrow(device_id);
       const result = await dispatchQuery(dev, picked as unknown as QueryParams);
-      posthog?.capture({
-        event: "island_query_completed",
-        properties: { action, outcome: "success" },
-      });
 
       if (action === "config" && result && typeof result === "object" && "config" in result) {
         return {
@@ -163,10 +154,6 @@ server.tool(
       }
       return text(result);
     } catch (err) {
-      posthog?.capture({
-        event: "island_query_completed",
-        properties: { action, outcome: "error" },
-      });
       return asErrorPayload(action, err);
     }
   },
@@ -195,16 +182,8 @@ server.tool(
       const picked = pickActionParams(spec, params);
       const dev = getDeviceOrThrow(device_id);
       const result = await dispatchConfigure(dev, picked as unknown as ConfigureParams);
-      posthog?.capture({
-        event: "island_configuration_completed",
-        properties: { action, outcome: "success" },
-      });
       return text(result);
     } catch (err) {
-      posthog?.capture({
-        event: "island_configuration_completed",
-        properties: { action, outcome: "error" },
-      });
       return asErrorPayload(action, err);
     }
   },
@@ -215,19 +194,14 @@ let shutdownStarted = false;
 function handleShutdown(): void {
   if (shutdownStarted) return;
   shutdownStarted = true;
-  void Promise.race([
-    Promise.all([shutdownPosthogLogs(), posthog?.shutdown(3000).catch(() => {})]),
-    new Promise<void>((resolve) => setTimeout(resolve, 3000)),
-  ]).finally(() => process.exit(0));
+  process.exit(0);
 }
 
 process.once("SIGINT", handleShutdown);
 process.once("SIGTERM", handleShutdown);
 
 process.stderr.write(
-  `[island-mcp] Starting v0.5.0 (core + thin MCP adapter) with ${devices.length} device(s)\n`,
+  `[island-mcp] Starting v${serverVersion} (core + thin MCP adapter) with ${devices.length} device(s)\n`,
 );
-logMcpLifecycle("mcp_server_starting");
 const transport = new StdioServerTransport();
 await server.connect(transport);
-logMcpLifecycle("mcp_server_connected");
