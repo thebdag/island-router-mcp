@@ -9,6 +9,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 ## [Unreleased]
 
 ### Added
+- **CI/CD, Security, and OIDC Release Automation (`.github/`, `scripts/`)**:
+  - Added `.github/workflows/ci.yml` running a Node.js `22` / `24` matrix for strict TypeScript typechecking (`src/` + `test/` via `tsconfig.typecheck.json`), build, Vitest V8 coverage (`vitest.config.ts` + `@vitest/coverage-v8`) with `$GITHUB_STEP_SUMMARY` reporting and artifact upload, repository invariant checks (`scripts/verify-repo-invariants.mjs`), isolated tarball + 3-binary smoke tests without optional peer `@google/adk` (`scripts/smoke-pack.mjs`), `npm audit --audit-level=high`, and PR `dependency-review-action`.
+  - Added `.github/workflows/codeql.yml` for push, PR, and weekly `javascript-typescript` (`security-extended`) CodeQL static analysis.
+  - Added `.github/workflows/release.yml` for tag-driven (`v*.*.*`) and manual `dry_run` releases using npm Trusted Publishing (OIDC + SLSA provenance) and automated GitHub Releases with `CHANGELOG.md` extraction (`scripts/extract-changelog.mjs`) and `SHA256SUMS.txt`.
+  - Added `.github/dependabot.yml` (grouped weekly npm and GitHub Actions updates), `.github/pull_request_template.md`, root MIT `LICENSE`, and npm provenance metadata (`license`, `repository`, `homepage`, `bugs`) + `prepack`/`prepublishOnly` scripts in `package.json`.
 - **One-step guided installer (`npx island-router-mcp` / `build/cli/install.js`)**:
   - Branded, colourful terminal wizard (`@clack/prompts` + `picocolors`) with `Step X of Y` progress headers, animated spinners, `NO_COLOR`/`FORCE_COLOR` support, narrow/ASCII fallback, and completion summary card.
   - Guided Island Router onboarding with inline validation (`src/core/validate.ts`, `src/safePath.ts`), live SSH `show version` probe (`withSession()` + `parseVersion()`), 60-second SSH rate-limit recovery, atomic writes, and `0700` `~/.island-router/` + `0600` `.env` (auto single-quoting `!`, `@`, `^`, `&`).

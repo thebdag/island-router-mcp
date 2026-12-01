@@ -1,0 +1,192 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Run full verification and npm publish --dry-run without publishing"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify & pack release artifact
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      tarball: ${{ steps.pack.outputs.tarball }}
+      is_dry_run: ${{ steps.meta.outputs.is_dry_run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Validate release metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          PKG_VERSION="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")"
+          if [ "$EVENT_NAME" = "push" ]; then
+            EXPECTED_TAG="v${PKG_VERSION}"
+            if [ "$REF_NAME" != "$EXPECTED_TAG" ]; then
+              echo "::error::Tag '${REF_NAME}' does not match package.json version '${PKG_VERSION}' (expected '${EXPECTED_TAG}')."
+              exit 1
+            fi
+            TAG="$REF_NAME"
+            IS_DRY_RUN="false"
+          else
+            TAG="v${PKG_VERSION}"
+            if [ "$INPUT_DRY_RUN" = "false" ]; then
+              IS_DRY_RUN="false"
+            else
+              IS_DRY_RUN="true"
+            fi
+          fi
+          {
+            echo "version=${PKG_VERSION}"
+            echo "tag=${TAG}"
+            echo "is_dry_run=${IS_DRY_RUN}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Typecheck (src + test)
+        run: npm run typecheck
+
+      - name: Build package
+        run: npm run build
+
+      - name: Run test suite
+        run: npm test
+
+      - name: Verify repository invariants
+        run: npm run verify:invariants
+
+      - name: Smoke test packed tarball & binaries
+        run: npm run verify:pack
+
+      - name: Security audit
+        run: npm audit --audit-level=high
+
+      - name: Pack release tarball and checksums
+        id: pack
+        run: |
+          mkdir -p release-artifacts
+          npm pack --pack-destination release-artifacts
+          TARBALL="$(find release-artifacts -maxdepth 1 -name '*.tgz' -printf '%f\n' | head -n 1)"
+          test -n "$TARBALL"
+          (cd release-artifacts && sha256sum "$TARBALL" > SHA256SUMS.txt)
+          echo "tarball=${TARBALL}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts/
+          retention-days: 7
+
+  publish:
+    name: Publish to npm (OIDC) & GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: npm-release
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24 (OIDC Trusted Publishing)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Ensure npm >= 11.5.1 for Trusted Publishing OIDC
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const ver = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+            const [maj, min, pat] = ver.split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            console.log(`Detected npm ${ver} (Trusted Publishing requires >= 11.5.1)`);
+            if (!ok) {
+              execFileSync("npm", ["install", "-g", "npm@latest"], { stdio: "inherit" });
+            }
+          '
+
+      - name: Download verified release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts/
+
+      - name: Extract changelog release notes
+        env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          node scripts/extract-changelog.mjs "$RELEASE_VERSION" > release-notes.md
+
+      - name: Dry-run npm publish
+        if: needs.verify.outputs.is_dry_run == 'true'
+        env:
+          TARBALL: ${{ needs.verify.outputs.tarball }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          npm publish "release-artifacts/${TARBALL}" --dry-run --access public
+          {
+            echo "## Release Dry Run (${RELEASE_TAG})"
+            echo ""
+            echo "- Tarball: \`${TARBALL}\`"
+            echo "- npm publish: skipped (\`--dry-run\` succeeded)"
+            echo "- GitHub Release: skipped"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish package to npm with OIDC provenance
+        if: needs.verify.outputs.is_dry_run != 'true'
+        env:
+          TARBALL: ${{ needs.verify.outputs.tarball }}
+        run: |
+          npm publish "release-artifacts/${TARBALL}" --provenance --access public
+
+      - name: Create GitHub Release
+        if: needs.verify.outputs.is_dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          TARBALL: ${{ needs.verify.outputs.tarball }}
+        run: |
+          if [ -s release-notes.md ]; then
+            gh release create "$RELEASE_TAG" \
+              "release-artifacts/${TARBALL}" \
+              release-artifacts/SHA256SUMS.txt \
+              --title "$RELEASE_TAG" \
+              --notes-file release-notes.md
+          else
+            gh release create "$RELEASE_TAG" \
+              "release-artifacts/${TARBALL}" \
+              release-artifacts/SHA256SUMS.txt \
+              --title "$RELEASE_TAG" \
+              --generate-notes
+          fi

@@ -77,9 +77,13 @@ New router capability?
 
 ```bash
 npm install
-npm run build          # required before running bins
-npm test               # vitest unit tests
-npm start              # MCP server (stdio)
+npm run typecheck          # tsc across src/ and test/
+npm run build              # required before running bins
+npm test                   # vitest unit tests
+npm run test:coverage      # vitest with v8 coverage report
+npm run verify:invariants  # repo/skill/CLI invariant checks
+npm run verify:pack        # isolated npm pack + binary smoke test
+npm start                  # MCP server (stdio)
 node build/cli/island-axi.js          # AXI home (devices + help)
 node build/cli/island-axi.js --help
 ```
@@ -88,7 +92,7 @@ Secrets: `devices.json` (gitignored) or `ROUTER_IP` + `ROUTER_PASS` / `ROUTER_KE
 
 ## Definition of done (agent PRs)
 
-- [ ] `npm run build` and `npm test` pass
+- [ ] `npm run typecheck`, `npm run build`, `npm test`, and `npm run verify:invariants` pass
 - [ ] Action implemented in `src/core/` (not duplicated in MCP/CLI)
 - [ ] `ActionSpec` added in `src/core/actionCatalog.ts` (MCP discovery)
 - [ ] MCP + AXI surfaces wired to the new core action

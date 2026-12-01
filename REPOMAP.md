@@ -24,6 +24,7 @@ island-router-mcp/
 ├── CHANGELOG.md
 ├── README.md
 │
+├── .github/                  # GitHub Actions (CI, CodeQL, OIDC Release), Dependabot, PR template
 ├── .agent/skills/            # Primary skill tree (Cursor / Antigravity)
 ├── .agents/skills/           # → symlink to ../.agent/skills (Codex / OpenCode)
 ├── skills/island-axi/        # Installable AXI skill (npx skills add …)
@@ -57,6 +58,7 @@ island-router-mcp/
 │   │   └── index.ts
 │   └── parsers/              # Pure CLI → typed data
 │
+├── scripts/                  # Zero-dependency CI/release helpers (invariants, pack smoke test, coverage, changelog)
 ├── test/                     # vitest (no live router required)
 ├── devices.example.json
 ├── devices.json              # gitignored
@@ -151,8 +153,10 @@ See `AGENTS.md` for the full decision tree and definition of done.
 ## Build & Run
 
 ```bash
-npm install && npm run build
+npm install && npm run typecheck && npm run build
 npm test
+npm run test:coverage
+npm run verify:invariants && npm run verify:pack
 npm start
 node build/cli/island-axi.js
 ```
