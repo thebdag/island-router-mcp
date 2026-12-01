@@ -154,7 +154,7 @@ jobs:
           TARBALL: ${{ needs.verify.outputs.tarball }}
           RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          npm publish "release-artifacts/${TARBALL}" --dry-run --access public
+          npm publish "./release-artifacts/${TARBALL}" --dry-run --access public
           {
             echo "## Release Dry Run (${RELEASE_TAG})"
             echo ""
@@ -168,7 +168,7 @@ jobs:
         env:
           TARBALL: ${{ needs.verify.outputs.tarball }}
         run: |
-          npm publish "release-artifacts/${TARBALL}" --provenance --access public
+          npm publish "./release-artifacts/${TARBALL}" --provenance --access public
 
       - name: Create GitHub Release
         if: needs.verify.outputs.is_dry_run != 'true'
