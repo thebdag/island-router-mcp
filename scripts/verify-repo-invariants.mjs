@@ -30,9 +30,25 @@ function assert(condition, message) {
 }
 
 function stripComments(source) {
-  return source
-    .replaceAll(/\/\*[\s\S]*?\*\//g, "")
-    .replaceAll(/\/\/.*$/gm, "");
+  let out = "";
+  let i = 0;
+
+  while (i < source.length) {
+    if (source.startsWith("/*", i)) {
+      const end = source.indexOf("*/", i + 2);
+      i = end === -1 ? source.length : end + 2;
+      continue;
+    }
+    if (source.startsWith("//", i)) {
+      const end = source.indexOf("\n", i + 2);
+      i = end === -1 ? source.length : end;
+      continue;
+    }
+    out += source[i];
+    i += 1;
+  }
+
+  return out;
 }
 
 function readPackageJson() {
@@ -127,7 +143,11 @@ check("Secret & build hygiene (devices.json, .env, build/ untracked in git)", ()
   if (!fs.existsSync(path.join(ROOT, ".git"))) {
     return;
   }
-  const tracked = execFileSync("git", ["ls-files", "--", "devices.json", ".env", "build"], {
+  const gitBin = ["/usr/bin/git", "/usr/local/bin/git", "/bin/git"].find((candidate) =>
+    fs.existsSync(candidate),
+  );
+  assert(gitBin, "Could not locate git in standard system directories.");
+  const tracked = execFileSync(gitBin, ["ls-files", "--", "devices.json", ".env", "build"], {
     cwd: ROOT,
     encoding: "utf8",
   }).trim();

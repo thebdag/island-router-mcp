@@ -179,7 +179,7 @@ async function main() {
     console.log("Installing tarball in isolated directory with --omit=peer...");
     runCommand(
       NPM_BIN,
-      ["install", "--no-audit", "--no-fund", "--omit=peer", tarballPath],
+      ["install", "--no-audit", "--no-fund", "--omit=peer", "--ignore-scripts", tarballPath],
       installDir,
     );
 
