@@ -113,7 +113,7 @@ interface vlan2
 end
 `;
     const summaries = [
-      { name: "en1", status: "Up", protocol: "Up", description: null },
+      { name: "en1", status: "Up", protocol: "Up", description: "" },
     ];
     const result = parseVlans(rawRunningConfig, summaries);
     expect(result).toHaveLength(1);

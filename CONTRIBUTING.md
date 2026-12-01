@@ -7,9 +7,16 @@ This project is designed for humans and coding agents. Start with [`AGENTS.md`](
 ```bash
 npm install
 cp devices.example.json devices.json   # then edit credentials
+npm run typecheck
 npm run build
 npm test
+npm run verify:invariants
+npm run verify:pack
 ```
+
+## Releases
+
+Tagged releases (`vX.Y.Z`) trigger `.github/workflows/release.yml`, which validates tag/version parity, runs the full verification + tarball smoke gate, publishes to npm via Trusted Publishing (OIDC + SLSA provenance), and creates a GitHub Release with `CHANGELOG.md` notes and checksums. You can run a safe dry-run anytime via the workflow's `workflow_dispatch` trigger (`dry_run: true`).
 
 ## Surfaces
 

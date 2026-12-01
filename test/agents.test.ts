@@ -3,11 +3,11 @@ import {
   BaseLlm,
   InMemoryRunner,
   isFunctionTool,
-  type BaseAgent,
   type BaseLlmConnection,
   type Context,
   type LlmRequest,
   type LlmResponse,
+  type Workflow,
 } from "@google/adk";
 import {
   DEMO_DEVICES,
@@ -61,7 +61,7 @@ class MockLlm extends BaseLlm {
 const TEST_DEVICES: DeviceConfig[] = [DEMO_DEVICES[0]!];
 
 async function runWorkflowEvents(
-  workflow: BaseAgent,
+  workflow: Workflow,
   prompt: string,
 ): Promise<{ outputs: unknown[]; textReplies: string[] }> {
   const runner = new InMemoryRunner({ agent: workflow });

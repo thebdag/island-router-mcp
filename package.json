@@ -1,8 +1,17 @@
 {
   "name": "island-router-mcp",
   "version": "0.6.0",
+  "license": "MIT",
   "type": "module",
   "description": "One-step guided installer, AXI CLI, and MCP server for Island Router — token-efficient agent tooling over SSH",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/thebdag/island-router-mcp.git"
+  },
+  "homepage": "https://github.com/thebdag/island-router-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/thebdag/island-router-mcp/issues"
+  },
   "keywords": [
     "axi",
     "island-router",
@@ -22,17 +31,24 @@
     "build",
     "skills",
     "devices.example.json",
+    "LICENSE",
     "README.md"
   ],
   "scripts": {
     "build": "tsc",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "watch": "tsc --watch",
     "start": "node build/server.js",
     "island-axi": "node build/cli/island-axi.js",
     "setup": "node build/cli/install.js",
     "agent": "node build/agents/cli.js",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "verify:invariants": "node scripts/verify-repo-invariants.mjs",
+    "verify:pack": "node scripts/smoke-pack.mjs",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test && npm run verify:invariants"
   },
   "dependencies": {
     "@clack/prompts": "^0.10.1",
@@ -52,18 +68,23 @@
     }
   },
   "overrides": {
+    "@hono/node-server": "^2.1.6",
     "ajv": "^8.20.0",
-    "glob": "^14.0.4",
+    "cross-spawn": "^7.0.7",
+    "glob": "^14.0.6",
+    "hono": "^4.13.16",
     "jose": "^6.2.5",
-    "minimatch": "^11.0.5",
+    "minimatch": "^11.0.8",
     "raw-body": "^4.0.0",
-    "uuid": "^14.0.3"
+    "uuid": "^14.0.3",
+    "ws": "^8.22.3"
   },
   "devDependencies": {
     "@google/adk": "^2.4.0",
     "@types/dotenv": "^6.1.1",
     "@types/node": "^22.0.0",
     "@types/ssh2": "^1.15.0",
+    "@vitest/coverage-v8": "^4.1.12",
     "typescript": "^5.6.0",
     "vitest": "^4.1.12"
   },
