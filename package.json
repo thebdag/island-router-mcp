@@ -1,18 +1,20 @@
 {
-  "name": "island-mcp-server",
-  "version": "0.5.0",
+  "name": "island-router-mcp",
+  "version": "0.6.0",
   "type": "module",
-  "private": true,
-  "description": "MCP server and AXI CLI for Island Router — token-efficient agent tooling over SSH",
+  "description": "One-step guided installer, AXI CLI, and MCP server for Island Router — token-efficient agent tooling over SSH",
   "keywords": [
     "axi",
     "island-router",
     "mcp",
     "cli",
     "agent",
-    "toon"
+    "toon",
+    "grafana",
+    "syslog"
   ],
   "bin": {
+    "island-router-mcp": "./build/cli/install.js",
     "island-mcp-server": "./build/server.js",
     "island-axi": "./build/cli/island-axi.js"
   },
@@ -27,14 +29,17 @@
     "watch": "tsc --watch",
     "start": "node build/server.js",
     "island-axi": "node build/cli/island-axi.js",
+    "setup": "node build/cli/install.js",
     "agent": "node build/agents/cli.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@clack/prompts": "^0.10.1",
     "@modelcontextprotocol/sdk": "^1.32.1",
     "axi-sdk-js": "^0.1.13",
     "dotenv": "^17.4.0",
+    "picocolors": "^1.1.1",
     "ssh2": "^1.15.0",
     "zod": "^4.6.7"
   },

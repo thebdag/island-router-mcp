@@ -4,7 +4,7 @@
 
 ## Project
 
-**island-router-mcp** — Unofficial MCP server + AXI CLI for Island Router (fw 2.3.2). Not affiliated with Island Technology Inc.
+**island-router-mcp** — Unofficial MCP server + AXI CLI for Island Router (fw 2.3.2 - 4.1+). Not affiliated with Island Technology Inc.
 
 | | |
 | --- | --- |
@@ -40,10 +40,15 @@ island-router-mcp/
 │   ├── devices.ts            # Shared inventory
 │   ├── allowedCommands.ts    # Shared show allowlist (edit once)
 │   ├── islandSsh.ts          # SSH interactive shell
-│   ├── cli/                  # island-axi presentation layer
+│   ├── cli/                  # island-axi presentation + guided installer bin
 │   │   ├── island-axi.ts
+│   │   ├── install.ts        # default npx bin (`npx island-router-mcp`)
 │   │   ├── home.ts, help.ts, args.ts, format.ts, session.ts
 │   │   └── commands/         # AXI wrappers around core
+│   ├── installer/            # One-step guided installer (UI, adapters, steps, templates)
+│   │   ├── index.ts, ui.ts, prompts.ts
+│   │   ├── steps/            # router, storage, aiClients, axiHooks, grafana
+│   │   └── templates/        # observability.ts (Loki/Promtail/Grafana/Compose)
 │   ├── agents/               # Google ADK (@google/adk) autonomous workflows
 │   │   ├── tools.ts          # Native ADK FunctionTools + SkillToolset over core
 │   │   ├── fleetAuditorAgent.ts     # Fleet drift & compliance workflow (0-token healthy path)
@@ -55,7 +60,7 @@ island-router-mcp/
 ├── test/                     # vitest (no live router required)
 ├── devices.example.json
 ├── devices.json              # gitignored
-├── package.json              # bins: island-mcp-server, island-axi
+├── package.json              # bins: island-router-mcp, island-mcp-server, island-axi
 └── build/                    # tsc output (gitignored)
 ```
 
@@ -64,6 +69,7 @@ island-router-mcp/
 | File | Role | Run |
 | --- | --- | --- |
 | `src/core/` | Shared router actions | imported |
+| `src/cli/install.ts` | Guided installer (default `npx` bin) | `npx island-router-mcp` / `node build/cli/install.js` |
 | `src/cli/island-axi.ts` | AXI CLI (primary for agents) | `node build/cli/island-axi.js` |
 | `src/server.ts` | Thin MCP adapter | `npm start` / `node build/server.js` |
 | `src/devices.ts` | Inventory load | imported |
@@ -95,8 +101,8 @@ island-router-mcp/
 | --- | --- |
 | `island_list_devices` | Inventory, no SSH |
 | `island_actions` | Compact catalog or per-action schema (`action=<name>`), no SSH |
-| `island_query` | 15 read actions via `action` + `params` |
-| `island_configure` | 13 write actions; `params` + `confirmation_phrase=apply_change` |
+| `island_query` | 17 read actions via `action` + `params` (including `vlans` and `subscribers`) |
+| `island_configure` | 15 write actions; `params` + `confirmation_phrase=apply_change` |
 
 ### AXI CLI
 
@@ -115,7 +121,7 @@ Full action tables: `CODING-STANDARDS.md`.
 | --- | --- |
 | `island-axi` | Using/extending the AXI CLI |
 | `axi` | Designing agent-ergonomic CLI output |
-| `island-router-cli` | Exact Island CLI syntax (fw 2.3.2) |
+| `island-router-cli` | Exact Island CLI syntax (fw 2.3.2 - 4.1) |
 | `skill-network-fleet` | Multi-device Island Router drift / backups |
 | `skill-firmware-differ` | Island Router firmware upgrade runbooks |
 | `skill-network-traffic-etl` | Island Router traffic ETL pipelines |

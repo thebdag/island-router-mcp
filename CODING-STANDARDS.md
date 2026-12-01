@@ -3,7 +3,7 @@
 Development conventions for the Island Router MCP Server + `island-axi` CLI.
 
 > **Agent entry:** [`AGENTS.md`](AGENTS.md) · **Map:** [`REPOMAP.md`](REPOMAP.md)  
-> **Canonical CLI reference:** `.agent/skills/island-router-cli/SKILL.md` (fw 2.3.2)
+> **Canonical CLI reference:** `.agent/skills/island-router-cli/SKILL.md` (fw 2.3.2 - 4.1)
 
 ---
 
@@ -20,10 +20,11 @@ Development conventions for the Island Router MCP Server + `island-axi` CLI.
 src/
   core/                 # ★ Shared router actions (source of truth)
   server.ts             # Thin MCP adapter — progressive meta-tools
-  devices.ts            # Shared device inventory loader
+  devices.ts            # Shared device inventory loader (cwd + ~/.island-router fallback)
   allowedCommands.ts    # Shared show allowlist
   islandSsh.ts          # SSH session lifecycle — no business logic
-  cli/                  # island-axi presentation (TOON, help, flags)
+  cli/                  # island-axi presentation + install.ts entrypoint
+  installer/            # Guided interactive onboarding wizard (strictly separate from operational AXI/MCP)
   parsers/              # Pure CLI → typed data
 ```
 
@@ -105,7 +106,7 @@ When adding a new operation:
 
 ### Current Action Inventory
 
-**Query actions** (17 total):
+**Query actions** (19 total):
 
 | Action | Core handler (`src/core/`) | Description |
 |---|---|---|
@@ -124,10 +125,12 @@ When adding a new operation:
 | `dns_redirects` | `queryDnsRedirects()` | DNS redirect rules (hostname → server) |
 | `command` | `queryCommand()` | Any allowlisted show command |
 | `ping` | `queryPing()` | ICMP ping from router |
+| `vlans` | `queryVlans()` | Parsed VLAN interfaces + operational status |
+| `subscribers` | `querySubscribers()` | Discovered network devices with IoT classification |
 | `audit` | `queryAudit()` | Deterministic compliance audit, context-aware baseline drift, and remediation plan |
 | `firmware_snapshot` | `queryFirmwareSnapshot()` | Pre/post-upgrade router snapshot + deterministic upgrade runbook |
 
-**Configure actions** (13 total):
+**Configure actions** (15 total):
 
 | Action | Core handler (`src/core/`) | Description |
 |---|---|---|
@@ -144,6 +147,8 @@ When adding a new operation:
 | `set_ntp` | `configNtp()` | Set NTP server |
 | `add_dns_redirect` | `configAddDnsRedirect()` | Add DNS redirect / block hostname |
 | `remove_dns_redirect` | `configRemoveDnsRedirect()` | Remove DNS redirect for a domain |
+| `create_vlan` | `configCreateVlan()` | Create/configure VLAN interface (parent, CIDR, DHCP) |
+| `delete_vlan` | `configDeleteVlan()` | Delete VLAN interface (`no interface vlan<id>`) |
 
 ### AXI CLI command inventory
 
@@ -155,6 +160,8 @@ When adding a new operation:
 | `neighbors` / `routes` | Minimal fields + count |
 | `logs` / `config` / `config-diff` | Truncation + `--full` |
 | `vpns` / `dhcp` / `ntp` / `dns-redirects` | Structured lists |
+| `vlans` | List VLAN interfaces |
+| `subscribers` | Discovered devices + `--category iot` filter |
 | `ping` / `show` | Diagnostics / allowlisted show |
 | `audit` / `firmware-snapshot` | Deterministic compliance/drift audit & firmware preflight runbook |
 | `configure` | Writes; requires `--confirm` |
@@ -262,19 +269,21 @@ Keep `.agent/skills/island-axi/SKILL.md` and `skills/island-axi/SKILL.md` identi
 ## Dependencies
 
 - Keep dependencies minimal. Current stack:
+  - `@clack/prompts` — lightweight interactive prompts for the guided installer
   - `@modelcontextprotocol/sdk` — MCP protocol
   - `axi-sdk-js` — AXI CLI runner / TOON / hooks
+  - `picocolors` — minimal terminal styling
   - `ssh2` — SSH client
   - `zod` — schema validation
-  - `dotenv` — `.env` for local development
-- Avoid HTTP frameworks, ORMs, or utility libraries unless strictly necessary.
+  - `dotenv` — `.env` for local development & `~/.island-router/.env` fallback
+- Avoid HTTP frameworks, ORMs, telemetry SDKs, or utility libraries unless strictly necessary.
 - Pin major versions in `package.json` (e.g., `^1.18.0`, not `*`).
 
 ## Environment Variables
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `ISLAND_DEVICE_INVENTORY` | Path to `devices.json` | `./devices.json` |
+| `ISLAND_DEVICE_INVENTORY` | Path to `devices.json` | `./devices.json`, then `~/.island-router/devices.json` |
 | `ROUTER_PASS` | Fallback password (when no key auth) — quote if contains `!^&@` | — |
 | `ROUTER_IP` | Fallback host (preferred) | `192.168.2.1` |
 | `ROUTER_HOST` | Fallback host (legacy alias) | `192.168.2.1` |

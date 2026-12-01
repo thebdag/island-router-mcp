@@ -12,10 +12,16 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import fs from "node:fs";
-import "dotenv/config";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { DeviceConfig } from "./islandSsh.js";
-import { getDeviceOrThrow as lookupDevice, loadDevices, resolveInventoryPath } from "./devices.js";
+import {
+  getDeviceOrThrow as lookupDevice,
+  loadDefaultEnv,
+  loadDevices,
+  resolveInventoryPath,
+} from "./devices.js";
 import {
   ActionCatalogError,
   CONFIGURE_ACTIONS,
@@ -31,6 +37,19 @@ import {
   type QueryParams,
 } from "./core/index.js";
 
+loadDefaultEnv();
+
+function readPackageVersion(): string {
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const pkg = JSON.parse(fs.readFileSync(path.join(here, "../package.json"), "utf8"));
+    return typeof pkg.version === "string" ? pkg.version : "0.6.0";
+  } catch {
+    return "0.6.0";
+  }
+}
+
+const serverVersion = readPackageVersion();
 const inventoryPath = resolveInventoryPath();
 const devices: DeviceConfig[] = loadDevices(inventoryPath);
 if (!fs.existsSync(inventoryPath)) {
@@ -64,22 +83,23 @@ const ParamsRecord = z
 
 const server = new McpServer({
   name: "island-router-mcp",
-  version: "0.5.0",
+  version: serverVersion,
 });
 
 server.tool(
   "island_list_devices",
   "List all configured Island Router devices. No SSH needed.",
   {},
-  () =>
-    text(
+  () => {
+    return text(
       devices.map(({ id, host, port, description }) => ({
         id,
         host,
         port,
         description: description ?? null,
       })),
-    ),
+    );
+  },
 );
 
 const QueryActions = z.enum(QUERY_ACTIONS);
@@ -161,15 +181,27 @@ server.tool(
       const spec = describeAction(action);
       const picked = pickActionParams(spec, params);
       const dev = getDeviceOrThrow(device_id);
-      return text(await dispatchConfigure(dev, picked as unknown as ConfigureParams));
+      const result = await dispatchConfigure(dev, picked as unknown as ConfigureParams);
+      return text(result);
     } catch (err) {
       return asErrorPayload(action, err);
     }
   },
 );
 
+let shutdownStarted = false;
+
+function handleShutdown(): void {
+  if (shutdownStarted) return;
+  shutdownStarted = true;
+  process.exit(0);
+}
+
+process.once("SIGINT", handleShutdown);
+process.once("SIGTERM", handleShutdown);
+
 process.stderr.write(
-  `[island-mcp] Starting v0.5.0 (core + thin MCP adapter) with ${devices.length} device(s)\n`,
+  `[island-mcp] Starting v${serverVersion} (core + thin MCP adapter) with ${devices.length} device(s)\n`,
 );
 const transport = new StdioServerTransport();
 await server.connect(transport);

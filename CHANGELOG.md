@@ -9,6 +9,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 ## [Unreleased]
 
 ### Added
+- **One-step guided installer (`npx island-router-mcp` / `build/cli/install.js`)**:
+  - Branded, colourful terminal wizard (`@clack/prompts` + `picocolors`) with `Step X of Y` progress headers, animated spinners, `NO_COLOR`/`FORCE_COLOR` support, narrow/ASCII fallback, and completion summary card.
+  - Guided Island Router onboarding with inline validation (`src/core/validate.ts`, `src/safePath.ts`), live SSH `show version` probe (`withSession()` + `parseVersion()`), 60-second SSH rate-limit recovery, atomic writes, and `0700` `~/.island-router/` + `0600` `.env` (auto single-quoting `!`, `@`, `^`, `&`).
+  - Auto-detection and non-destructive merge with timestamped `.bak.<timestamp>` backups for Cursor (`mcpServers`), Claude Desktop (`mcpServers`), and Antigravity (top-level entry), plus graceful malformed-JSON recovery.
+  - Optional `island-axi` SessionStart hook setup via `installSessionStartHooks()` (`axi-sdk-js`).
+  - Opt-in Grafana observability setup (default: Skip) supporting either a local Docker Compose stack (Loki `3.4.0`, Promtail `3.4.0`, Grafana `11.5.0` with non-default password and health probes) or an existing Grafana/syslog receiver, with opt-in `show history` traffic ETL panels, custom operator monitoring priorities, and explicitly confirmed router syslog push via `configSyslog()`.
+  - Default inventory & `.env` fallback to `~/.island-router/` in `src/devices.ts` when `ISLAND_DEVICE_INVENTORY` is unset and `./devices.json` does not exist.
+  - Comprehensive Vitest unit and integration suite (`test/installer-*.test.ts`) covering all installer PRD requirements.
+- **Firmware 4.1 compatibility and architectural documentation**:
+  - Validated and documented compatibility across firmware versions 2.3.2 through 4.1+.
+  - Documented firmware 4.1 features across skills and README:
+    - **OceanView™ Fleet Dashboard**: Centralized real-time multi-site monitoring and Island Hopping.
+    - **Cross Connect & Multicasting**: Patent-pending targeted inter-VLAN/LAN communication without flat-network security compromises.
+    - **PPPoE Support**: WAN interface PPPoE configuration.
+  - Enhanced `skill-firmware-differ` with complete `v2.3.2 → v4.1` upgrade planning, compatibility diffing, and rollback steps.
+  - Aligned `skill-network-fleet` with OceanView™ multi-site monitoring capabilities.
+  - Added unit test suite `test/system.test.ts` covering firmware 4.1 and 2.3.2 `show version` parsing.
+- **VLAN management actions** (official CLI 2.3.2):
+  - `vlans` — query action parsing configured VLAN interfaces from `show running-config` and merging operational status from `show interface summary`
+  - `create_vlan` — configure action to provision VLAN sub-interfaces (`interface vlan<id>`, `parent <iface>`, `ip autoconfig lan`, `ip address <cidr>`, `ip dhcp-server`, optional scope/lease/description, `end`, `write memory`)
+  - `delete_vlan` — configure action to delete VLAN sub-interfaces (`no interface vlan<id>`, `write memory`)
+  - AXI: `island-axi vlans`, `island-axi configure create-vlan ... --confirm`, `island-axi configure delete-vlan ... --confirm`
+  - MCP: `vlans`, `create_vlan`, `delete_vlan` in `island_actions` catalog
+- **Subscriber & IoT device discovery**:
+  - `subscribers` — query action combining ARP (`show ip neighbors`), DHCP reservations (`show ip dhcp-reservations csv`), DHCP leases (`show stats json dhcpd`), and native Island subscriber SSDP/mDNS history fingerprinting (`show history first %m format json`)
+  - Heuristic classifier with OUI, hostname, and destination domain tagging (`iot`, `media`, `infrastructure`, `compute`, `unknown`)
+  - AXI: `island-axi subscribers [--category <cat>] [--time <range>] [--limit N]`
+  - MCP: `subscribers` action with `category` and `time` params
 - **Core Fleet Compliance, Drift & Firmware Snapshot Engines (`src/core/fleet.ts`, `src/core/firmware.ts`)**:
   - Exposed on **MCP** (`island_query` with `action: "audit"` and `action: "firmware_snapshot"`) and **`island-axi`** (`island-axi audit [--baseline-file <path>]`, `island-axi firmware-snapshot [--full]`) so every harness (Claude Code, Cursor, Antigravity, Codex, OpenCode, Claude Desktop) gets zero-token compliance, context-aware config drift (`normalizeConfigLines`, `computeConfigDrift`), and firmware pre-flight/post-flight verification (`captureFirmwareSnapshot`, `diffFirmwareSnapshots`) with zero API keys
   - Single-session SSH batching (`withSession`) for audit and firmware snapshots
@@ -34,9 +62,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ### Fixed
 - Fixed Island Router CLI command parameter order in `configAddDhcp` to `ip dhcp-reserve <ip> <mac>`.
+- Fixed SSH prompt detection in `src/islandSsh.ts` to support custom router hostnames and trimmed prompt suffixes.
+- Enhanced subscriber classifier in `src/parsers/subscribers.ts` to evaluate infrastructure/compute keywords against device identity (hostname, description, vendor) rather than visited destination domains.
+- Added dual-stack IPv4/IPv6 support and parent status inheritance to VLAN parser in `src/parsers/vlans.ts`.
 - Catalog examples use RFC 5737 documentation IPv4; query/configure specs share a helper so SonarCloud no longer flags copy-paste duplication in `actionCatalog.ts`
+- Fixed firmware version parser in `src/parsers/system.ts` to strip redundant prefix tokens so version strings like `4.1` and `2.3.2` parse cleanly without trailing `version` prefixes.
+
+### Removed
+- **PostHog telemetry & dependencies**: Removed `src/posthog.ts`, `src/posthogLogs.ts`, `posthog-node`, and PostHog-only `@opentelemetry/*` packages so the published `island-router-mcp` package ships with zero third-party telemetry.
+- **Non-Island skills**: Purged generic and cloud skills (`skill-finops-gcp`, `skill-mcp-orchestrator`, `skill-mcp-builder`, `skill-meta-pipeline`, `skill-knowledge-harvester`, `skill-homelab-pi`) and sanitized all remaining skills and documentation to be strictly Island Router-specific.
 
 ### Changed
+- **npm package prep (`0.6.0`)**: Renamed package to `island-router-mcp`, removed `"private": true`, and registered default bin `"island-router-mcp": "./build/cli/install.js"` alongside `island-mcp-server` and `island-axi`.
+- **README**: shorter agent-first overview. Action schemas stay in `island_actions` and `island-axi --help`.
 - **Breaking MCP:** `island_query` / `island_configure` no longer accept per-action top-level fields (`mac`, `command`, …). Pass them in `params`. Call `island_actions` (optional `query` / `kind`) for the compact catalog, or `action=<name>` for the full schema and example. Validation errors return JSON (`error`, `required`, `optional`, `example`, `help`) instead of throwing.
 - **Agent orientation**: added `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`; rewrote `REPOMAP.md`; expanded `CODING-STANDARDS.md` with dual-surface (MCP + AXI) extension playbooks and doc hygiene rules
 - **Skill discovery**: `.agent/skills/README.md` catalog; `.agents/skills` symlink for Codex/OpenCode-compatible skill roots
