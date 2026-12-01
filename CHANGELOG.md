@@ -37,6 +37,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
   - Heuristic classifier with OUI, hostname, and destination domain tagging (`iot`, `media`, `infrastructure`, `compute`, `unknown`)
   - AXI: `island-axi subscribers [--category <cat>] [--time <range>] [--limit N]`
   - MCP: `subscribers` action with `category` and `time` params
+- **Core Fleet Compliance, Drift & Firmware Snapshot Engines (`src/core/fleet.ts`, `src/core/firmware.ts`)**:
+  - Exposed on **MCP** (`island_query` with `action: "audit"` and `action: "firmware_snapshot"`) and **`island-axi`** (`island-axi audit [--baseline-file <path>]`, `island-axi firmware-snapshot [--full]`) so every harness (Claude Code, Cursor, Antigravity, Codex, OpenCode, Claude Desktop) gets zero-token compliance, context-aware config drift (`normalizeConfigLines`, `computeConfigDrift`), and firmware pre-flight/post-flight verification (`captureFirmwareSnapshot`, `diffFirmwareSnapshots`) with zero API keys
+  - Single-session SSH batching (`withSession`) for audit and firmware snapshots
+- **Google ADK Autonomous Workflows (`@google/adk`) (`src/agents/`)**:
+  - Native ADK `FunctionTool` wrappers (`createIslandAdkTools`) over `src/core/` with `requireConfirmation: true` (Human-in-the-Loop interrupt gate) on `island_configure`
+  - Progressive `SkillToolset` loader (`createIslandSkillToolset`) exposing `.agent/skills/` reference docs to ADK agents
+  - **Fleet Auditor Workflow (`fleetAuditorAgent.ts`)** & **Firmware Upgrade Workflow (`firmwareUpgradeAgent.ts`)** with keyless deterministic fallback nodes (`deterministic_remediation_planner`, `deterministic_firmware_planner`) when no Gemini API key is configured, plus `enforcePreflightBeforeUpdateCallback` runtime guardrail
+  - Strict CLI runner (`npm run agent` / `src/agents/cli.ts`) and offline trajectory unit tests (`test/agents.test.ts`)
+  - `@google/adk` configured as an optional `peerDependency` with transitive vulnerability `overrides` (`0` `npm audit` advisories)
 - **Firmware update actions** (official CLI 2.3.2):
   - `update` — `update [<url>]` checks for newer firmware and installs if found; optional URL/filename
   - `clear_update` — `clear update` stops a stuck/incomplete update
@@ -46,6 +55,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ### Security
 - Removed unused `puppeteer` and upgraded `@modelcontextprotocol/sdk`, `axi-sdk-js`, `zod`, and `vitest` so known dependency advisories clear
+- Upgraded `zod` to 4.6.7 and pinned `ajv` 8.20.0, `jose` 6.2.5, and `raw-body` 4.0.0 so open Aikido dependency findings clear. Runtime is Node.js 22+ because `raw-body` 4 drops Node 20
 - Inventory and private-key file reads stay inside the working directory or home directory
 - Firmware update URL is allowlisted and passed as a separate argument
 - Python router clients reject unknown SSH host keys (`known_hosts` or `ROUTER_KNOWN_HOSTS`)

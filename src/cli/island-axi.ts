@@ -30,6 +30,7 @@ import { subscribersCommand } from "./commands/subscribers.js";
 import { showCommand } from "./commands/show.js";
 import { configureCommand } from "./commands/configure.js";
 import { setupCommand } from "./commands/setup.js";
+import { auditCommand, firmwareSnapshotCommand } from "./commands/audit.js";
 
 function readVersion(): string {
   try {
@@ -68,6 +69,8 @@ await runAxiCli({
     vlans: (args, context) => vlansCommand(args, context),
     subscribers: (args, context) => subscribersCommand(args, context),
     show: (args, context) => showCommand(args, context),
+    audit: (args, context) => auditCommand(args, context),
+    "firmware-snapshot": (args, context) => firmwareSnapshotCommand(args, context),
     configure: (args, context) => configureCommand(args, context),
     setup: (args) => setupCommand(args),
   },

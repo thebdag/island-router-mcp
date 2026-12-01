@@ -10,7 +10,7 @@ Development conventions for the Island Router MCP Server + `island-axi` CLI.
 ## Language & Runtime
 
 - **TypeScript** with `strict: true` — no implicit `any`, no unchecked nulls.
-- **Node.js 20+** with ESM (`"type": "module"` in package.json).
+- **Node.js 22+** with ESM (`"type": "module"` in package.json).
 - **Module resolution**: `NodeNext` — all local imports must use `.js` extensions.
 - **Target**: `ES2022` — use modern syntax (`??`, `?.`, `using`, top-level await).
 
@@ -106,7 +106,7 @@ When adding a new operation:
 
 ### Current Action Inventory
 
-**Query actions** (17 total):
+**Query actions** (19 total):
 
 | Action | Core handler (`src/core/`) | Description |
 |---|---|---|
@@ -127,6 +127,8 @@ When adding a new operation:
 | `ping` | `queryPing()` | ICMP ping from router |
 | `vlans` | `queryVlans()` | Parsed VLAN interfaces + operational status |
 | `subscribers` | `querySubscribers()` | Discovered network devices with IoT classification |
+| `audit` | `queryAudit()` | Deterministic compliance audit, context-aware baseline drift, and remediation plan |
+| `firmware_snapshot` | `queryFirmwareSnapshot()` | Pre/post-upgrade router snapshot + deterministic upgrade runbook |
 
 **Configure actions** (15 total):
 
@@ -161,6 +163,7 @@ When adding a new operation:
 | `vlans` | List VLAN interfaces |
 | `subscribers` | Discovered devices + `--category iot` filter |
 | `ping` / `show` | Diagnostics / allowlisted show |
+| `audit` / `firmware-snapshot` | Deterministic compliance/drift audit & firmware preflight runbook |
 | `configure` | Writes; requires `--confirm` |
 | `setup hooks` | Ambient SessionStart integration |
 

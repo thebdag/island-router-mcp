@@ -8,7 +8,7 @@
 
 | | |
 | --- | --- |
-| Stack | TypeScript · Node 20+ · ESM · ssh2 · Zod · MCP SDK · axi-sdk-js |
+| Stack | TypeScript · Node 22+ · ESM · ssh2 · Zod · MCP SDK · axi-sdk-js |
 | Surfaces | MCP (`island-mcp-server`) · AXI CLI (`island-axi`) |
 | Agent docs | `AGENTS.md` → this file → `CODING-STANDARDS.md` → `CHANGELOG.md` |
 | Skills | `.agent/skills/` (also `.agents/skills/` symlink) |
@@ -32,6 +32,8 @@ island-router-mcp/
 │   ├── core/                 # ★ Shared action core (add capabilities here)
 │   │   ├── query.ts          # dispatchQuery + read handlers
 │   │   ├── configure.ts      # dispatchConfigure + write handlers
+│   │   ├── fleet.ts          # Deterministic compliance, context-aware drift & remediation
+│   │   ├── firmware.ts       # Pre/post-upgrade snapshots, regression diff & runbooks
 │   │   ├── actionCatalog.ts  # MCP list/describe + param pick
 │   │   ├── session.ts / validate.ts / syslog.ts / index.ts
 │   ├── server.ts             # Thin MCP adapter (4 meta-tools)
@@ -47,6 +49,12 @@ island-router-mcp/
 │   │   ├── index.ts, ui.ts, prompts.ts
 │   │   ├── steps/            # router, storage, aiClients, axiHooks, grafana
 │   │   └── templates/        # observability.ts (Loki/Promtail/Grafana/Compose)
+│   ├── agents/               # Google ADK (@google/adk) autonomous workflows
+│   │   ├── tools.ts          # Native ADK FunctionTools + SkillToolset over core
+│   │   ├── fleetAuditorAgent.ts     # Fleet drift & compliance workflow (0-token healthy path)
+│   │   ├── firmwareUpgradeAgent.ts  # Pre-flight snapshot + guarded upgrade workflow
+│   │   ├── cli.ts            # ADK workflow CLI runner (`npm run agent`)
+│   │   └── index.ts
 │   └── parsers/              # Pure CLI → typed data
 │
 ├── test/                     # vitest (no live router required)

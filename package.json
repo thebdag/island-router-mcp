@@ -30,6 +30,7 @@
     "start": "node build/server.js",
     "island-axi": "node build/cli/island-axi.js",
     "setup": "node build/cli/install.js",
+    "agent": "node build/agents/cli.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -40,9 +41,26 @@
     "dotenv": "^17.4.0",
     "picocolors": "^1.1.1",
     "ssh2": "^1.15.0",
-    "zod": "^3.25.76"
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@google/adk": "^2.4.0"
+  },
+  "peerDependenciesMeta": {
+    "@google/adk": {
+      "optional": true
+    }
+  },
+  "overrides": {
+    "ajv": "^8.20.0",
+    "glob": "^14.0.4",
+    "jose": "^6.2.5",
+    "minimatch": "^11.0.5",
+    "raw-body": "^4.0.0",
+    "uuid": "^14.0.3"
   },
   "devDependencies": {
+    "@google/adk": "^2.4.0",
     "@types/dotenv": "^6.1.1",
     "@types/node": "^22.0.0",
     "@types/ssh2": "^1.15.0",
@@ -50,6 +68,6 @@
     "vitest": "^4.1.12"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   }
 }

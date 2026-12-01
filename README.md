@@ -11,7 +11,7 @@ Agents: start at [`AGENTS.md`](AGENTS.md).
 
 ## Start
 
-Node.js 20+. SSH to the router (password or key).
+Node.js 22+. SSH to the router (password or key).
 
 ### One-step guided installer (recommended)
 
@@ -109,7 +109,7 @@ Cursor (`~/.cursor/mcp.json`) and Claude Desktop use a `mcpServers` wrapper. Ant
 
 Claude Desktop paths: `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), `%APPDATA%\Claude\claude_desktop_config.json` (Windows).
 
-**Query:** `status`, `interfaces`, `neighbors`, `routes`, `logs`, `config`, `config_diff`, `vpns`, `dhcp_reservations`, `speedtest`, `history`, `ntp`, `dns_redirects`, `command`, `ping`, `vlans`, `subscribers`.
+**Query:** `status`, `interfaces`, `neighbors`, `routes`, `logs`, `config`, `config_diff`, `vpns`, `dhcp_reservations`, `speedtest`, `history`, `ntp`, `dns_redirects`, `command`, `ping`, `vlans`, `subscribers`, `audit`, `firmware_snapshot`.
 
 **Configure:** `add_dhcp`, `remove_dhcp`, `set_syslog`, `remove_syslog`, `set_hostname`, `set_auto_update`, `update`, `clear_update`, `set_led`, `set_timezone`, `set_ntp`, `add_dns_redirect`, `remove_dns_redirect`, `create_vlan`, `delete_vlan`.
 

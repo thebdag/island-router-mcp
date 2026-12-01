@@ -49,10 +49,10 @@ Use island-axi for Island Router read/write: inventory, status, interfaces, ARP 
 ## Commands
 
 ```
-commands[18]:
+commands[21]:
   (none)=devices dashboard, devices, status, interfaces, neighbors, routes,
   logs, config, config-diff, vpns, dhcp, ntp, dns-redirects, ping, vlans,
-  subscribers, show, configure, setup
+  subscribers, show, audit, firmware-snapshot, configure, setup
 ```
 
 ## Tips
