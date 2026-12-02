@@ -8,11 +8,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+---
+
+## [0.6.2] — 2026-12-02
+
 ### Security
 - Enforced SSH host-key verification by default (`~/.ssh/known_hosts`, `ROUTER_KNOWN_HOSTS`, or per-device `hostKeyFingerprint`) with explicit opt-in (`ISLAND_SSH_INSECURE_HOST_KEY=true`) for lab environments.
 - Hardened interactive-shell input validation across validators and `src/islandSsh.ts` to reject control characters and newline injection, and enforced symlink-safe filesystem path confinement in `src/safePath.ts`.
 - Isolated optional Grafana credentials in `0600` `observability/.env`, bound local Loki/Grafana ports to `127.0.0.1`, and removed plaintext password examples from MCP configuration docs.
-- Pinned all GitHub Actions to immutable commit SHAs and added OpenSSF Scorecard monitoring alongside CodeQL and OIDC Trusted Publishing.
+- Pinned all GitHub Actions to immutable commit SHAs, added OpenSSF Scorecard monitoring alongside CodeQL (JavaScript/TypeScript + Actions), and added SLSA build provenance attestations (`actions/attest-build-provenance`) to GitHub Releases.
 
 ### Changed
 - Added `SECURITY.md`, `CODE_OF_CONDUCT.md`, and structured `.github/ISSUE_TEMPLATE/` forms (bug report, feature request, and security advisory redirect) to reach 100% GitHub Community Health compliance.
