@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+### Changed
+- Bumped `vitest` and `@vitest/coverage-v8` together to `^5.1.2` (coverage-v8 5.x peers on exact vitest 5.x).
+
+
 ### Added
 - **CI/CD, Security, and OIDC Release Automation (`.github/`, `scripts/`)**:
   - Added `.github/workflows/ci.yml` running a Node.js `22` / `24` matrix for strict TypeScript typechecking (`src/` + `test/` via `tsconfig.typecheck.json`), build, Vitest V8 coverage (`vitest.config.ts` + `@vitest/coverage-v8`) with `$GITHUB_STEP_SUMMARY` reporting and artifact upload, repository invariant checks (`scripts/verify-repo-invariants.mjs`), isolated tarball + 3-binary smoke tests without optional peer `@google/adk` (`scripts/smoke-pack.mjs`), `npm audit --audit-level=high`, and PR `dependency-review-action`.
