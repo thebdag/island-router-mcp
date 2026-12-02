@@ -10,6 +10,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ### Changed
 - Bump `vitest` and `@vitest/coverage-v8` to 5.1.2 (coupled peer versions).
+- Bumped `@clack/prompts` 0.10 -> 1.9; adapted installer prompts (`src/installer/prompts.ts`) to clack 1.x validator and spinner APIs.
 
 ### Added
 - **CI/CD, Security, and OIDC Release Automation (`.github/`, `scripts/`)**:
