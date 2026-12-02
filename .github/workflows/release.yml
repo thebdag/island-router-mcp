@@ -172,7 +172,7 @@ jobs:
           if npm view "island-router-mcp@${RELEASE_VERSION}" version >/dev/null 2>&1; then
             echo "island-router-mcp@${RELEASE_VERSION} is already published on npm — skipping npm publish."
           else
-            npm publish "./release-artifacts/${TARBALL}" --provenance --access public
+            npm publish "./release-artifacts/${TARBALL}" --provenance
           fi
 
       - name: Create GitHub Release
