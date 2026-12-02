@@ -1,0 +1,48 @@
+name: Feature Request
+description: Propose a new Island Router action, parser, CLI flag, or workflow capability.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected Surface
+      description: Which surface(s) should expose this feature?
+      options:
+        - island-axi
+        - MCP
+        - Guided Installer
+        - ADK Agents
+        - Core / Multiple Surfaces
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What operational task or agent workflow is currently missing or difficult?
+      placeholder: "I want to inspect or configure ... without falling back to raw SSH."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe the desired action name, parameters, output fields, or behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: cli_reference
+    attributes:
+      label: Island Router CLI Reference (if applicable)
+      description: Exact Island Router CLI command(s), firmware version, and sample sanitized output from the official CLI Reference Guide.
+      placeholder: |
+        Command: `show ...`
+        Firmware: 4.1
+        Sample output:
+        ...
+    validations:
+      required: false

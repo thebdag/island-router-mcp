@@ -8,6 +8,17 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+### Security
+- Enforced SSH host-key verification by default (`~/.ssh/known_hosts`, `ROUTER_KNOWN_HOSTS`, or per-device `hostKeyFingerprint`) with explicit opt-in (`ISLAND_SSH_INSECURE_HOST_KEY=true`) for lab environments.
+- Hardened interactive-shell input validation across validators and `src/islandSsh.ts` to reject control characters and newline injection, and enforced symlink-safe filesystem path confinement in `src/safePath.ts`.
+- Isolated optional Grafana credentials in `0600` `observability/.env`, bound local Loki/Grafana ports to `127.0.0.1`, and removed plaintext password examples from MCP configuration docs.
+- Pinned all GitHub Actions to immutable commit SHAs and added OpenSSF Scorecard monitoring alongside CodeQL and OIDC Trusted Publishing.
+
+### Changed
+- Added `SECURITY.md`, `CODE_OF_CONDUCT.md`, and structured `.github/ISSUE_TEMPLATE/` forms (bug report, feature request, and security advisory redirect) to reach 100% GitHub Community Health compliance.
+- Polished `README.md` with CI/CodeQL/Scorecard/npm/Node/MIT badges, a Mermaid architecture diagram, updated SSH host-key environment variables, and safer MCP config documentation.
+- Updated `REPOMAP.md` action count (`19 read actions`) and top-level community health files; added `graphify-out/` to `.gitignore`.
+
 ---
 
 ## [0.6.1] — 2026-12-02
@@ -15,7 +26,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 ### Changed
 - Bump `vitest` and `@vitest/coverage-v8` to 5.1.2 (coupled peer versions).
 - Bumped `@clack/prompts` 0.10 -> 1.9; adapted installer prompts (`src/installer/prompts.ts`) to clack 1.x validator and spinner APIs.
-- Bumped `@types/node`, minor/patch npm dependencies, and GitHub Actions workflow versions (`actions/checkout@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `github/codeql-action@v4`, `actions/dependency-review-action@v4`).
+- Bumped `@types/node`, minor/patch npm dependencies, and GitHub Actions workflow versions (`actions/checkout@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `github/codeql-action@v4`, `actions/dependency-review-action@v5`).
 
 ---
 

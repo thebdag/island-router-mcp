@@ -268,7 +268,7 @@ export async function runGrafanaStep(
     const passMode = unwrapPrompt(
       prompts,
       await prompts.select<"generate" | "custom">({
-        message: "Grafana admin password (saved in 0600 .env, never hardcoded)",
+        message: "Grafana admin password (saved in 0600 observability/.env, never hardcoded)",
         initialValue: "generate",
         options: [
           {
@@ -295,19 +295,20 @@ export async function runGrafanaStep(
       );
     }
 
-    // Persist password in 0600 .env (both GRAFANA_ADMIN_PASSWORD & GF_SECURITY_ADMIN_PASSWORD)
+    // Generate and atomically write all observability stack files
+    const generated = generateObservabilityFiles(templateOpts);
+    fs.mkdirSync(obsDir, { recursive: true });
+
+    // Persist password in 0600 observability/.env (isolated from router credentials in ctx.envPath)
+    const obsEnvPath = resolveLocalPath(path.join(obsDir, ".env"), "observability .env");
     upsertEnvFile(
-      ctx.envPath,
+      obsEnvPath,
       {
         GRAFANA_ADMIN_PASSWORD: grafanaPassword,
         GF_SECURITY_ADMIN_PASSWORD: grafanaPassword,
       },
       platform,
     );
-
-    // Generate and atomically write all observability stack files
-    const generated = generateObservabilityFiles(templateOpts);
-    fs.mkdirSync(obsDir, { recursive: true });
     for (const [relPath, content] of Object.entries(generated)) {
       const target = resolveLocalPath(path.join(obsDir, relPath), `observability file ${relPath}`);
       atomicWriteFileSync(target, content, { platform });
@@ -408,7 +409,7 @@ export async function runGrafanaStep(
       prompts,
       await prompts.text({
         message: "Existing syslog receiver IPv4 address",
-        placeholder: "192.168.2.50",
+        placeholder: "192.0.2.50",
         validate: validateReceiverIpInput,
       }),
     ).trim();

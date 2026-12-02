@@ -18,7 +18,7 @@ import { parseSubscribers } from "../parsers/subscribers.js";
 import { queryFirmwareSnapshot } from "./firmware.js";
 import { queryAudit } from "./fleet.js";
 import { withSession } from "./session.js";
-import { validateSafe } from "./validate.js";
+import { validateSafe, validateSingleToken } from "./validate.js";
 
 export { queryAudit } from "./fleet.js";
 export { queryFirmwareSnapshot } from "./firmware.js";
@@ -117,7 +117,7 @@ export async function querySpeedtest(dev: DeviceConfig) {
 }
 
 export async function queryHistory(dev: DeviceConfig, time = "1h") {
-  validateSafe(time, "time");
+  validateSingleToken(time, "time");
   const cmd = `show history begin ${time} first json:`;
   const output = await withSession(dev, (s) => runCommand(s, cmd, 5000));
   return { device_id: dev.id, command: cmd, time_range: time, output };
@@ -144,18 +144,21 @@ export async function queryDnsRedirects(dev: DeviceConfig) {
 }
 
 export async function queryCommand(dev: DeviceConfig, command: string) {
-  const normalized = normalizeShowCommand(command);
-  if (!isCommandAllowed(normalized)) {
+  if (!isCommandAllowed(command)) {
     throw new Error(
       `Command not allowed: '${command}'. Only read-only show commands are permitted. Allowed: ${ALLOWED_SHOW_COMMANDS.join(", ")}`,
     );
   }
+  const normalized = normalizeShowCommand(command);
   const output = await withSession(dev, (s) => runCommand(s, normalized, 3000));
   return { device_id: dev.id, command: normalized, output };
 }
 
 export async function queryPing(dev: DeviceConfig, target: string) {
-  validateSafe(target, "target");
+  validateSingleToken(target, "target");
+  if (target.startsWith("-")) {
+    throw new Error(`Invalid target: '${target}' (cannot start with '-')`);
+  }
   const output = await withSession(dev, (s) => runCommand(s, `ping ${target}`, 10_000));
   return { device_id: dev.id, ping: parsePing(output) };
 }
@@ -179,7 +182,7 @@ export async function querySubscribers(
   time = "1d",
   category?: string,
 ) {
-  validateSafe(time, "time");
+  validateSingleToken(time, "time");
   if (category) validateSafe(category, "category");
   const result = await withSession(dev, async (s) => ({
     neighbors: await runCommand(s, "show ip neighbors", 2000),

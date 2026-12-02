@@ -1,0 +1,75 @@
+name: Bug Report
+description: Report a bug in island-axi, the MCP server, the guided installer, or ADK agents.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please do **not** include router passwords, SSH private keys, or sensitive network details.
+        If this is a security vulnerability, please use [Private Vulnerability Reporting](https://github.com/thebdag/island-router-mcp/security/advisories/new) instead.
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected Surface
+      description: Which part of island-router-mcp exhibited the issue?
+      options:
+        - island-axi
+        - MCP
+        - Guided Installer
+        - ADK Agents
+    validations:
+      required: true
+
+  - type: input
+    id: node_version
+    attributes:
+      label: Node.js Version
+      description: Output of `node -v` (Node.js 22+ is required).
+      placeholder: "v22.14.0"
+    validations:
+      required: true
+
+  - type: input
+    id: firmware_version
+    attributes:
+      label: Island Router Firmware Version
+      description: Output of `show version` (if applicable).
+      placeholder: "4.1 / 2.3.2"
+    validations:
+      required: false
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps
+      description: Exact commands, flags, MCP payloads, or installer steps to reproduce the issue.
+      placeholder: |
+        1. Run `island-axi ...`
+        2. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Describe what you expected to happen and what happened instead. Include sanitized error output if relevant.
+      placeholder: |
+        **Expected:**
+        ...
+
+        **Actual:**
+        ...
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: security_check
+    attributes:
+      label: Secret Hygiene Checklist
+      description: Confirm no sensitive credentials are included in this report.
+      options:
+        - label: I confirm I have redacted all router passwords, SSH private keys, `.env` contents, and sensitive hostnames/IPs.
+          required: true

@@ -47,3 +47,6 @@ observability/
 
 # Backups & archives
 *.zip
+
+# Local tooling
+graphify-out/

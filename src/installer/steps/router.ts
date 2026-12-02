@@ -132,7 +132,7 @@ export async function runRouterStep(
   const { prompts, router } = deps;
 
   let defaultId = existingDevice?.id ?? "island-edge-1";
-  let defaultHost = existingDevice?.host ?? "192.168.2.1";
+  let defaultHost = existingDevice?.host ?? "192.168.2.1"; // NOSONAR — Island Router factory default LAN gateway
   let defaultPort = String(existingDevice?.port ?? 22);
   let defaultUser = existingDevice?.username ?? "admin";
   let defaultAuth: "password" | "key" = existingDevice?.authMethod ?? "password";

@@ -14,12 +14,20 @@ import { SYSLOG_LEVEL_NAMES } from "./syslog.js";
 import {
   requireParam,
   validateCidr,
+  validateDescription,
+  validateDhcpLease,
   validateDhcpScope,
   validateDomain,
+  validateHostname,
   validateInterfaceName,
   validateIp,
+  validateLedLevel,
   validateMac,
+  validatePort,
   validateSafe,
+  validateSingleToken,
+  validateSyslogLevel,
+  validateSyslogProtocol,
   validateVlanId,
 } from "./validate.js";
 
@@ -31,6 +39,7 @@ export async function configAddDhcp(
 ) {
   validateMac(mac);
   validateIp(ip);
+  if (hostname) validateHostname(hostname);
 
   const result = await withSession(dev, async (s) => {
     let cmd = `ip dhcp-reserve ${ip} ${mac}`;
@@ -81,12 +90,15 @@ export async function configSyslog(
   protocol: string,
 ) {
   validateIp(serverIp);
+  validatePort(port);
+  validateSyslogLevel(level);
+  const normalizedProtocol = validateSyslogProtocol(protocol);
 
   const result = await withSession(dev, async (s) => {
     const serverArg = port === 514 ? serverIp : `${serverIp}:${port}`;
     await runCommand(s, `syslog server ${serverArg}`, 2000);
     await runCommand(s, `syslog level ${level}`, 1500);
-    await runCommand(s, `syslog protocol ${protocol}`, 1500);
+    await runCommand(s, `syslog protocol ${normalizedProtocol}`, 1500);
     const writeOut = await runCommand(s, "write memory", 3000);
     const verify = await runCommand(s, "show syslog", 2000);
     return { writeOut, verify };
@@ -99,7 +111,7 @@ export async function configSyslog(
     port,
     level,
     level_name: SYSLOG_LEVEL_NAMES[level] ?? "unknown",
-    protocol,
+    protocol: normalizedProtocol,
     write_output: result.writeOut,
     verified_config: parseSyslogConfig(result.verify),
   };
@@ -123,7 +135,7 @@ export async function configRemoveSyslog(dev: DeviceConfig) {
 }
 
 export async function configHostname(dev: DeviceConfig, hostname: string) {
-  validateSafe(hostname, "hostname");
+  validateHostname(hostname);
 
   const result = await withSession(dev, async (s) => {
     const configOut = await runCommand(s, `hostname ${hostname}`, 2000);
@@ -146,12 +158,17 @@ export async function configAutoUpdate(
   time?: string,
 ) {
   validateSafe(days, "days");
+  if (!days.trim()) {
+    throw new Error("Invalid days — cannot be empty");
+  }
+  if (time) {
+    validateSingleToken(time, "time");
+  }
 
   const result = await withSession(dev, async (s) => {
     const daysOut = await runCommand(s, `auto-update days ${days}`, 2000);
     let timeOut = "";
     if (time) {
-      validateSafe(time, "time");
       timeOut = await runCommand(s, `auto-update time ${time}`, 2000);
     }
     const writeOut = await runCommand(s, "write memory", 3000);
@@ -225,6 +242,8 @@ export async function configClearUpdate(dev: DeviceConfig) {
 }
 
 export async function configLed(dev: DeviceConfig, ledLevel: number) {
+  validateLedLevel(ledLevel);
+
   const result = await withSession(dev, async (s) => {
     const configOut = await runCommand(s, `led level ${ledLevel}`, 2000);
     const writeOut = await runCommand(s, "write memory", 3000);
@@ -241,7 +260,7 @@ export async function configLed(dev: DeviceConfig, ledLevel: number) {
 }
 
 export async function configTimezone(dev: DeviceConfig, timezone: string) {
-  validateSafe(timezone, "timezone");
+  validateSingleToken(timezone, "timezone");
 
   const result = await withSession(dev, async (s) => {
     const configOut = await runCommand(s, `timezone ${timezone}`, 2000);
@@ -261,7 +280,7 @@ export async function configTimezone(dev: DeviceConfig, timezone: string) {
 }
 
 export async function configNtp(dev: DeviceConfig, ntpServer: string) {
-  validateSafe(ntpServer, "ntp_server");
+  validateSingleToken(ntpServer, "ntp_server");
 
   const result = await withSession(dev, async (s) => {
     const configOut = await runCommand(s, `ntp ${ntpServer}`, 2000);
@@ -344,7 +363,8 @@ export async function configCreateVlan(
   validateInterfaceName(opts.parent);
   validateCidr(opts.cidr);
   if (opts.dhcpScope) validateDhcpScope(opts.dhcpScope);
-  if (opts.description) validateSafe(opts.description, "description");
+  if (opts.dhcpLease !== undefined) validateDhcpLease(opts.dhcpLease);
+  if (opts.description) validateDescription(opts.description);
 
   const vlanName = `vlan${opts.vlanId}`;
   const dhcpServer = opts.dhcpServer ?? true;

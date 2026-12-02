@@ -18,13 +18,15 @@
 ```
 island-router-mcp/
 ├── AGENTS.md / CLAUDE.md     # Agent entrypoints
+├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
+├── SECURITY.md
 ├── REPOMAP.md                # ← You are here
 ├── CODING-STANDARDS.md
 ├── CHANGELOG.md
 ├── README.md
 │
-├── .github/                  # GitHub Actions (CI, CodeQL, OIDC Release), Dependabot, PR template
+├── .github/                  # GitHub Actions (CI, CodeQL, Scorecard, OIDC Release), Dependabot, issue/PR templates
 ├── .agent/skills/            # Primary skill tree (Cursor / Antigravity)
 ├── .agents/skills/           # → symlink to ../.agent/skills (Codex / OpenCode)
 ├── skills/island-axi/        # Installable AXI skill (npx skills add …)
@@ -103,7 +105,7 @@ island-router-mcp/
 | --- | --- |
 | `island_list_devices` | Inventory, no SSH |
 | `island_actions` | Compact catalog or per-action schema (`action=<name>`), no SSH |
-| `island_query` | 17 read actions via `action` + `params` (including `vlans` and `subscribers`) |
+| `island_query` | 19 read actions via `action` + `params` (including `vlans`, `subscribers`, `audit`, and `firmware_snapshot`) |
 | `island_configure` | 15 write actions; `params` + `confirmation_phrase=apply_change` |
 
 ### AXI CLI

@@ -32,14 +32,19 @@ const SPECIAL_ENV_CHAR_RE = /[!@^&\s#$"`\\;]/;
  * CODING-STANDARDS.md and REQ-011.
  */
 export function formatEnvValue(value: string): string {
+  if (value.includes("\0")) {
+    throw new Error("Environment variable value must not contain NUL bytes");
+  }
   if (value.length === 0) {
     return "''";
   }
-  if (value.includes("'")) {
+  if (value.includes("'") || value.includes("\n") || value.includes("\r")) {
     const escaped = value
       .replace(/\\/g, "\\\\")
       .replace(/"/g, '\\"')
-      .replace(/\$/g, "\\$");
+      .replace(/\$/g, "\\$")
+      .replace(/\r/g, "\\r")
+      .replace(/\n/g, "\\n");
     return `"${escaped}"`;
   }
   if (SPECIAL_ENV_CHAR_RE.test(value)) {
@@ -118,6 +123,9 @@ export function sanitizeDeviceEntry(device: DeviceConfig): DeviceConfig {
   };
   if (device.authMethod === "key" && device.privateKeyPath) {
     sanitized.privateKeyPath = device.privateKeyPath;
+  }
+  if (device.hostKeyFingerprint) {
+    sanitized.hostKeyFingerprint = device.hostKeyFingerprint;
   }
   if (device.description) {
     sanitized.description = device.description;
