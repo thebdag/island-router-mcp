@@ -127,6 +127,7 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          registry-url: https://registry.npmjs.org
 
       - name: Ensure npm >= 11.5.1 for Trusted Publishing OIDC
         run: |
@@ -159,7 +160,9 @@ jobs:
           TARBALL: ${{ needs.verify.outputs.tarball }}
           RELEASE_TAG: ${{ needs.verify.outputs.tag }}
         run: |
-          npm publish "./release-artifacts/${TARBALL}" --dry-run --access public
+          # Clear setup-node's placeholder _authToken userconfig so OIDC Trusted Publishing runs cleanly.
+          unset NPM_CONFIG_USERCONFIG
+          npm publish "./release-artifacts/${TARBALL}" --dry-run --access public --registry https://registry.npmjs.org
           {
             echo "## Release Dry Run (${RELEASE_TAG})"
             echo ""
@@ -174,10 +177,12 @@ jobs:
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
           TARBALL: ${{ needs.verify.outputs.tarball }}
         run: |
-          if npm view "island-router-mcp@${RELEASE_VERSION}" version >/dev/null 2>&1; then
+          # Clear setup-node's placeholder _authToken userconfig so npm 11.5.1+ uses OIDC Trusted Publishing.
+          unset NPM_CONFIG_USERCONFIG
+          if npm view "island-router-mcp@${RELEASE_VERSION}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
             echo "island-router-mcp@${RELEASE_VERSION} is already published on npm — skipping npm publish."
           else
-            npm publish "./release-artifacts/${TARBALL}" --provenance
+            npm publish "./release-artifacts/${TARBALL}" --provenance --registry https://registry.npmjs.org
           fi
 
       - name: Generate SLSA build provenance attestation
