@@ -58,7 +58,7 @@ services:
   loki:
     image: grafana/loki:3.4.0
     ports:
-      - "3100:3100"
+      - "127.0.0.1:3100:3100"
     volumes:
       - ./loki-config.yaml:/etc/loki/config.yaml:ro
       - loki-data:/loki
@@ -79,7 +79,7 @@ services:
   grafana:
     image: grafana/grafana:11.5.0
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
       - grafana-data:/var/lib/grafana
@@ -87,7 +87,7 @@ services:
       - loki
     restart: unless-stopped
     env_file:
-      - ../.env
+      - ./.env
     environment:
       GF_SECURITY_ADMIN_USER: "admin"
       GF_USERS_ALLOW_SIGN_UP: "false"

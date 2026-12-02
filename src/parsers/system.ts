@@ -116,7 +116,7 @@ function parsePacketCount(
 }
 
 function parsePingStats(line: string): { sent: number; received: number; lossPercent: number } | undefined {
-  const tokens = line.replaceAll(",", " ").replace("%", " %").trim().split(/\s+/);
+  const tokens = line.replaceAll(",", " ").replaceAll("%", " %").trim().split(/\s+/);
   const sent = parsePacketCount(tokens, "transmitted") ?? parsePacketCount(tokens, "sent");
   const received = parsePacketCount(tokens, "received");
   const percentIndex = tokens.indexOf("%");

@@ -92,6 +92,33 @@ describe("installer storage, confinement, and AI client patching", () => {
     expect(formatEnvValue("has space")).toBe("'has space'");
   });
 
+  it("prevents newline injection and rejects NUL bytes in .env values", () => {
+    const lfFormatted = formatEnvValue("pass\nINJECTED=evil");
+    expect(lfFormatted).toBe('"pass\\nINJECTED=evil"');
+    expect(lfFormatted).not.toContain("\n");
+
+    const crlfFormatted = formatEnvValue("pass\r\nINJECTED=evil");
+    expect(crlfFormatted).toBe('"pass\\r\\nINJECTED=evil"');
+    expect(crlfFormatted).not.toMatch(/[\r\n]/);
+
+    expect(formatEnvValue('a\\b"$c\nd')).toBe('"a\\\\b\\"\\$c\\nd"');
+    expect(() => formatEnvValue("bad\0value")).toThrow(/NUL/);
+
+    const dir = ensureConfigRoot(path.join(tempHome, ".island-router"));
+    const envPath = path.join(dir, ".env");
+    upsertEnvFile(envPath, {
+      ROUTER_PASS: "legit\nINJECTED_KEY=pwned\r\nOTHER=1",
+    });
+
+    const lines = fs.readFileSync(envPath, "utf8").trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toBe('ROUTER_PASS="legit\\nINJECTED_KEY=pwned\\r\\nOTHER=1"');
+    expect(lines.some((l) => l.startsWith("INJECTED_KEY="))).toBe(false);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(envPath).mode & 0o777).toBe(0o600);
+    }
+  });
+
   it("preserves prior target bytes and cleans up temp file on atomic write failure (REQ-ERR-005)", () => {
     const dir = ensureConfigRoot(path.join(tempHome, ".island-router"));
     const target = path.join(dir, "devices.json");

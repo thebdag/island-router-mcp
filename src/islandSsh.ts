@@ -1,16 +1,20 @@
 /**
  * islandSsh.ts — Interactive shell SSH client for the Island Router CLI.
  *
- * The Island Router uses a stateful Cisco-style CLI that requires an interactive
- * shell session (ssh2 `shell()`) — NOT `exec()` — to maintain context across
- * commands like `configure terminal` → config commands → `end`.
+ * The Island Router uses a stateful interactive CLI that requires an interactive
+ * shell session (ssh2 `shell()`) — NOT `exec()` — to maintain session state
+ * (such as `terminal length 0`, global prompt commands, and `interface <name>` → `end`
+ * context transitions; Island Router is not Cisco IOS and never uses `configure terminal`).
  *
  * This module mirrors the proven approach from the Python paramiko client
  * (`island_router.py`) but implemented in TypeScript with the ssh2 library.
  */
 
 import { Client, type ClientChannel, type ConnectConfig } from "ssh2";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { resolveLocalPath } from "./safePath.js";
 
 // ─── Device configuration ────────────────────────────────────────────────────
@@ -24,6 +28,8 @@ export interface DeviceConfig {
   authMethod: "password" | "key";
   /** Path to private key file (when authMethod is "key") */
   privateKeyPath?: string;
+  /** Optional pinned SSH host key SHA-256 fingerprint ("SHA256:<base64>" or 64-char hex) */
+  hostKeyFingerprint?: string;
   /** Description for display — never sent to the router */
   description?: string;
 }
@@ -43,6 +49,10 @@ const PAGER_PROMPTS = [
   "Press any key",
 ] as const;
 
+/** Reject ASCII control characters (including CR, LF, NUL, ESC) before writing to the shell */
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
 // ─── Types ───────────────────────────────────────────────────────────────────
 
 export interface ShellSession {
@@ -53,6 +63,393 @@ export interface ShellSession {
 export interface CommandResult {
   output: string;
   raw: string;
+}
+
+export interface HostKeyVerificationResult {
+  verified: boolean;
+  method?: "fingerprint" | "known_hosts" | "insecure_opt_in";
+  fingerprint: string;
+  reason?: string;
+}
+
+export interface VerifyHostKeyOptions {
+  /** Override known_hosts file paths (defaults to ROUTER_KNOWN_HOSTS + ~/.ssh/known_hosts) */
+  knownHostsPaths?: string[];
+  /** Override ISLAND_SSH_INSECURE_HOST_KEY env var */
+  insecureOptIn?: boolean;
+}
+
+// ─── Host key verification ───────────────────────────────────────────────────
+
+/**
+ * Compute OpenSSH SHA-256 fingerprint ("SHA256:<base64>") and hex digest from a
+ * raw SSH wire-format host public key buffer.
+ */
+export function computeHostKeyFingerprint(key: Buffer): {
+  sha256Base64: string;
+  sha256Hex: string;
+  formatted: string;
+} {
+  const digest = crypto.createHash("sha256").update(key).digest();
+  const sha256Base64 = digest.toString("base64").replace(/=+$/, "");
+  const sha256Hex = digest.toString("hex");
+  return {
+    sha256Base64,
+    sha256Hex,
+    formatted: `SHA256:${sha256Base64}`,
+  };
+}
+
+function timingSafeBufferEqual(a: Buffer, b: Buffer): boolean {
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function parsePinnedFingerprint(pinned: string): Buffer | null {
+  const trimmed = pinned.trim();
+  if (trimmed.length === 0) return null;
+
+  if (/^sha256:/i.test(trimmed)) {
+    const raw = trimmed.slice("sha256:".length).trim();
+    const hexOnly = raw.replace(/:/g, "");
+    if (/^[0-9a-f]{64}$/i.test(hexOnly)) {
+      return Buffer.from(hexOnly, "hex");
+    }
+    if (/^[A-Za-z0-9+/]+=*$/.test(raw)) {
+      const decoded = Buffer.from(raw, "base64");
+      if (
+        decoded.length === 32 &&
+        decoded.toString("base64").replace(/=+$/, "") === raw.replace(/=+$/, "")
+      ) {
+        return decoded;
+      }
+    }
+    return null;
+  }
+
+  const hexOnly = trimmed.replace(/:/g, "");
+  if (/^[0-9a-f]{64}$/i.test(hexOnly)) {
+    return Buffer.from(hexOnly, "hex");
+  }
+
+  return null;
+}
+
+function isInsecureHostKeyAllowed(override?: boolean): boolean {
+  if (override !== undefined) return override;
+  const raw = process.env["ISLAND_SSH_INSECURE_HOST_KEY"]?.trim().toLowerCase();
+  return raw === "true" || raw === "1";
+}
+
+function expandTildePath(filePath: string): string {
+  if (filePath === "~") return os.homedir();
+  if (filePath.startsWith("~/")) {
+    return path.join(os.homedir(), filePath.slice(2));
+  }
+  return filePath;
+}
+
+function resolveKnownHostsPaths(overridePaths?: string[]): string[] {
+  if (overridePaths !== undefined) {
+    return overridePaths;
+  }
+
+  const candidates: string[] = [];
+  const envPath = process.env["ROUTER_KNOWN_HOSTS"]?.trim();
+  if (envPath && !envPath.includes("\0")) {
+    candidates.push(path.resolve(expandTildePath(envPath)));
+  }
+
+  const defaultPath = path.join(os.homedir(), ".ssh", "known_hosts");
+  if (!candidates.includes(defaultPath)) {
+    candidates.push(defaultPath);
+  }
+
+  return candidates;
+}
+
+function globMatch(pattern: string, value: string): boolean {
+  let p = 0;
+  let v = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+
+  while (v < value.length) {
+    if (p < pattern.length && (pattern[p] === "?" || pattern[p] === value[v])) {
+      p += 1;
+      v += 1;
+    } else if (p < pattern.length && pattern[p] === "*") {
+      starIdx = p;
+      matchIdx = v;
+      p += 1;
+    } else if (starIdx !== -1) {
+      p = starIdx + 1;
+      matchIdx += 1;
+      v = matchIdx;
+    } else {
+      return false;
+    }
+  }
+
+  while (p < pattern.length && pattern[p] === "*") {
+    p += 1;
+  }
+
+  return p === pattern.length;
+}
+
+function matchHashedKnownHost(pattern: string, candidates: string[]): boolean {
+  const parts = pattern.split("|");
+  if (parts.length !== 4 || parts[0] !== "" || parts[1] !== "1") {
+    return false;
+  }
+
+  const saltB64 = parts[2] ?? "";
+  const hashB64 = parts[3] ?? "";
+  if (
+    !/^[A-Za-z0-9+/]+=*$/.test(saltB64) ||
+    !/^[A-Za-z0-9+/]+=*$/.test(hashB64)
+  ) {
+    return false;
+  }
+
+  const salt = Buffer.from(saltB64, "base64");
+  const expectedHash = Buffer.from(hashB64, "base64");
+  if (salt.length === 0 || expectedHash.length !== 20) {
+    return false;
+  }
+
+  for (const candidate of candidates) {
+    const actualHash = crypto.createHmac("sha1", salt).update(candidate).digest();
+    if (timingSafeBufferEqual(actualHash, expectedHash)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function matchKnownHostPattern(pattern: string, host: string, port: number): boolean {
+  const normalizedHost = host.toLowerCase();
+  const bracketed = `[${normalizedHost}]:${port}`;
+
+  if (pattern.startsWith("|1|")) {
+    const candidates = port === 22 ? [normalizedHost, bracketed] : [bracketed];
+    return matchHashedKnownHost(pattern, candidates);
+  }
+
+  const normalizedPattern = pattern.toLowerCase();
+  if (port === 22) {
+    return globMatch(normalizedPattern, normalizedHost) || globMatch(normalizedPattern, bracketed);
+  }
+  return globMatch(normalizedPattern, bracketed);
+}
+
+function matchKnownHostList(hostField: string, host: string, port: number): boolean {
+  const patterns = hostField.split(",");
+  let matched = false;
+
+  for (const rawPattern of patterns) {
+    if (!rawPattern) continue;
+    if (rawPattern.startsWith("!")) {
+      if (matchKnownHostPattern(rawPattern.slice(1), host, port)) {
+        return false;
+      }
+      continue;
+    }
+    if (matchKnownHostPattern(rawPattern, host, port)) {
+      matched = true;
+    }
+  }
+
+  return matched;
+}
+
+type KnownHostsOutcome =
+  | { status: "matched" }
+  | { status: "revoked" }
+  | { status: "mismatch" }
+  | { status: "not_found" };
+
+function checkKnownHosts(
+  host: string,
+  port: number,
+  keyBuf: Buffer,
+  knownHostsPaths: string[],
+): KnownHostsOutcome {
+  let sawHostMatch = false;
+  let foundValidKey = false;
+
+  for (const filePath of knownHostsPaths) {
+    let content: string;
+    try {
+      content = fs.readFileSync(filePath, "utf8");
+    } catch {
+      continue;
+    }
+
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+
+      const fields = line.split(/\s+/);
+      let marker: string | undefined;
+      let hostField: string | undefined;
+      let keyType: string | undefined;
+      let keyB64: string | undefined;
+
+      if (fields[0]?.startsWith("@")) {
+        marker = fields[0].toLowerCase();
+        hostField = fields[1];
+        keyType = fields[2];
+        keyB64 = fields[3];
+      } else {
+        hostField = fields[0];
+        keyType = fields[1];
+        keyB64 = fields[2];
+      }
+
+      if (!hostField || !keyType || !keyB64) continue;
+      if (marker === "@cert-authority") continue;
+      if (marker && marker !== "@revoked") continue;
+
+      if (!matchKnownHostList(hostField, host, port)) continue;
+      if (!/^[A-Za-z0-9+/]+=*$/.test(keyB64)) continue;
+
+      const entryKey = Buffer.from(keyB64, "base64");
+      if (entryKey.length === 0) continue;
+
+      if (marker === "@revoked") {
+        if (timingSafeBufferEqual(entryKey, keyBuf)) {
+          return { status: "revoked" };
+        }
+        continue;
+      }
+
+      sawHostMatch = true;
+      if (timingSafeBufferEqual(entryKey, keyBuf)) {
+        foundValidKey = true;
+      }
+    }
+  }
+
+  if (foundValidKey) return { status: "matched" };
+  if (sawHostMatch) return { status: "mismatch" };
+  return { status: "not_found" };
+}
+
+/**
+ * Verify a server's SSH host public key against:
+ *  1. Pinned `device.hostKeyFingerprint` (if configured in devices.json)
+ *  2. OpenSSH `known_hosts` files (`ROUTER_KNOWN_HOSTS` and `~/.ssh/known_hosts`)
+ *  3. Explicit lab-only opt-out via `ISLAND_SSH_INSECURE_HOST_KEY=true`
+ */
+export function verifyHostKey(
+  device: Pick<DeviceConfig, "host" | "port" | "hostKeyFingerprint">,
+  key: Buffer | Uint8Array,
+  options?: VerifyHostKeyOptions,
+): HostKeyVerificationResult {
+  const keyBuf = Buffer.isBuffer(key) ? key : Buffer.from(key);
+  const port = device.port || 22;
+  const host = device.host;
+  const { formatted: fingerprint } = computeHostKeyFingerprint(keyBuf);
+  const actualDigest = crypto.createHash("sha256").update(keyBuf).digest();
+  const insecureOptIn = isInsecureHostKeyAllowed(options?.insecureOptIn);
+
+  const pinned = device.hostKeyFingerprint?.trim();
+  if (pinned) {
+    const expectedDigest = parsePinnedFingerprint(pinned);
+    if (expectedDigest && timingSafeBufferEqual(expectedDigest, actualDigest)) {
+      return { verified: true, method: "fingerprint", fingerprint };
+    }
+    if (insecureOptIn) {
+      return { verified: true, method: "insecure_opt_in", fingerprint };
+    }
+    if (!expectedDigest) {
+      return {
+        verified: false,
+        fingerprint,
+        reason:
+          `Invalid hostKeyFingerprint format for ${host}:${port}: "${pinned}". ` +
+          `Expected "SHA256:<base64>" or a 64-character SHA-256 hex digest. ` +
+          `Received server fingerprint: ${fingerprint}.`,
+      };
+    }
+    return {
+      verified: false,
+      fingerprint,
+      reason:
+        `SSH host key fingerprint mismatch for ${host}:${port}. ` +
+        `Expected ${pinned}, received ${fingerprint}. ` +
+        `Verify the router's host key before updating hostKeyFingerprint in devices.json ` +
+        `(or set ISLAND_SSH_INSECURE_HOST_KEY=true for isolated lab use only).`,
+    };
+  }
+
+  const knownHostsPaths = resolveKnownHostsPaths(options?.knownHostsPaths);
+  const outcome = checkKnownHosts(host, port, keyBuf, knownHostsPaths);
+
+  if (outcome.status === "matched") {
+    return { verified: true, method: "known_hosts", fingerprint };
+  }
+
+  if (outcome.status === "revoked") {
+    return {
+      verified: false,
+      fingerprint,
+      reason:
+        `SSH host key for ${host}:${port} (${fingerprint}) is marked @revoked in known_hosts. ` +
+        `Connection refused.`,
+    };
+  }
+
+  if (insecureOptIn) {
+    return { verified: true, method: "insecure_opt_in", fingerprint };
+  }
+
+  const hostSpec = port === 22 ? host : `[${host}]:${port}`;
+  const keyscanCmd = `ssh-keyscan -p ${port} ${host} >> ~/.ssh/known_hosts`;
+
+  if (outcome.status === "mismatch") {
+    return {
+      verified: false,
+      fingerprint,
+      reason:
+        `SSH host key mismatch for ${host}:${port} (possible MITM attack or changed router key). ` +
+        `Received fingerprint: ${fingerprint}. ` +
+        `If the router was legitimately reprovisioned, update known_hosts with: ` +
+        `ssh-keygen -R ${hostSpec} && ${keyscanCmd} ` +
+        `— or set ROUTER_KNOWN_HOSTS, pin hostKeyFingerprint: "${fingerprint}" in devices.json, ` +
+        `or set ISLAND_SSH_INSECURE_HOST_KEY=true for isolated lab use only.`,
+    };
+  }
+
+  return {
+    verified: false,
+    fingerprint,
+    reason:
+      `SSH host key verification failed for ${host}:${port}: host key not found in known_hosts. ` +
+      `Received fingerprint: ${fingerprint}. ` +
+      `Trust this router by running: ${keyscanCmd} ` +
+      `— or set ROUTER_KNOWN_HOSTS, pin hostKeyFingerprint: "${fingerprint}" in devices.json, ` +
+      `or set ISLAND_SSH_INSECURE_HOST_KEY=true for isolated lab use only.`,
+  };
+}
+
+/**
+ * Create an `ssh2` `hostVerifier` callback for `ConnectConfig` (with `hostHash` omitted
+ * so `ssh2` supplies the raw host public key `Buffer`).
+ */
+export function createHostVerifier(
+  device: Pick<DeviceConfig, "host" | "port" | "hostKeyFingerprint">,
+  options?: VerifyHostKeyOptions & {
+    onResult?: (result: HostKeyVerificationResult) => void;
+  },
+): (key: Buffer) => boolean {
+  return (key: Buffer): boolean => {
+    const result = verifyHostKey(device, key, options);
+    options?.onResult?.(result);
+    return result.verified;
+  };
 }
 
 function readPrivateKey(keyPath: string): Buffer {
@@ -68,6 +465,7 @@ function readPrivateKey(keyPath: string): Buffer {
  * Open an interactive shell session to the Island Router.
  *
  * Automatically:
+ *  - Verifies the SSH host key against hostKeyFingerprint or known_hosts
  *  - Connects via password or SSH key
  *  - Opens a wide interactive shell (220×50)
  *  - Waits for the initial banner/prompt
@@ -79,14 +477,20 @@ export async function openSession(
   timeoutMs = 15_000,
 ): Promise<ShellSession> {
   const conn = new Client();
+  let hostKeyFailureReason: string | undefined;
 
   const connectConfig: ConnectConfig = {
     host: device.host,
     port: device.port,
     username: device.username,
     readyTimeout: timeoutMs,
-    // Don't reject unknown host keys for router devices
-    hostVerifier: (_hashedKey: string) => true,
+    hostVerifier: createHostVerifier(device, {
+      onResult: (result) => {
+        if (!result.verified && result.reason) {
+          hostKeyFailureReason = result.reason;
+        }
+      },
+    }),
   };
 
   if (device.authMethod === "key") {
@@ -120,6 +524,10 @@ export async function openSession(
 
     conn.on("error", (err) => {
       clearTimeout(timer);
+      if (hostKeyFailureReason) {
+        reject(new Error(hostKeyFailureReason, { cause: err }));
+        return;
+      }
       reject(err);
     });
 
@@ -261,6 +669,10 @@ export async function runCommand(
   waitMs = 1500,
   maxPages = 30,
 ): Promise<string> {
+  if (CONTROL_CHAR_RE.test(cmd)) {
+    throw new Error("Invalid CLI command: contains control characters or newlines");
+  }
+
   const { channel } = session;
 
   // Send the command

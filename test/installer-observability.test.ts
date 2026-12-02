@@ -30,7 +30,13 @@ describe("observability templates (REQ-018, REQ-020, REQ-021, REQ-022)", () => {
     expect(files["docker-compose.yml"]).toContain("grafana/loki:3.4.0");
     expect(files["docker-compose.yml"]).toContain("grafana/promtail:3.4.0");
     expect(files["docker-compose.yml"]).toContain("grafana/grafana:11.5.0");
-    expect(files["docker-compose.yml"]).toContain("1514:1514/udp");
+    expect(files["docker-compose.yml"]).toContain('- "127.0.0.1:3100:3100"');
+    expect(files["docker-compose.yml"]).not.toContain('- "3100:3100"');
+    expect(files["docker-compose.yml"]).toContain('- "127.0.0.1:3000:3000"');
+    expect(files["docker-compose.yml"]).not.toContain('- "3000:3000"');
+    expect(files["docker-compose.yml"]).toContain('- "1514:1514/udp"');
+    expect(files["docker-compose.yml"]).toContain("- ./.env");
+    expect(files["docker-compose.yml"]).not.toContain("../.env");
     expect(files["docker-compose.yml"]).not.toContain("changeme");
     expect(files["loki-config.yaml"]).toContain("retention_period: 30d");
     expect(files["promtail-config.yaml"]).toContain("listen_address: 0.0.0.0:1514");

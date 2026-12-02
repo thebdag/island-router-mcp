@@ -362,7 +362,7 @@ export function detectPrimaryLanIpv4(): string {
       }
     }
   }
-  return "192.168.2.50";
+  return "192.0.2.50";
 }
 
 export function defaultRandomHex(bytes: number): string {

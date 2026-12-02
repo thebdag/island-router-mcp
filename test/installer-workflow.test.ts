@@ -283,9 +283,28 @@ describe("guided installer end-to-end workflows", () => {
     expect(dash.panels.some((p) => p.title.includes("Network Traffic ETL"))).toBe(true);
     expect(dash.panels.some((p) => p.title === "Custom Priority: wireguard drops")).toBe(true);
 
-    // Non-default Grafana password stored in .env and never leaked to logs
-    const envRaw = fs.readFileSync(path.join(tempHome, ".island-router", ".env"), "utf8");
-    expect(envRaw).toContain(`GRAFANA_ADMIN_PASSWORD='${sentinel}'`);
+    // Non-default Grafana password stored in isolated 0600 observability/.env and never leaked
+    const obsEnvPath = path.join(obsDir, ".env");
+    const obsEnvRaw = fs.readFileSync(obsEnvPath, "utf8");
+    expect(obsEnvRaw).toContain(`GRAFANA_ADMIN_PASSWORD='${sentinel}'`);
+    expect(obsEnvRaw).toContain(`GF_SECURITY_ADMIN_PASSWORD='${sentinel}'`);
+    expect(obsEnvRaw).not.toContain("ROUTER_PASS");
+    expect(obsEnvRaw).not.toContain("RouterPass!1");
+    if (process.platform !== "win32") {
+      expect(fs.statSync(obsEnvPath).mode & 0o777).toBe(0o600);
+    }
+
+    const rootEnvRaw = fs.readFileSync(path.join(tempHome, ".island-router", ".env"), "utf8");
+    expect(rootEnvRaw).toContain("ROUTER_PASS='RouterPass!1'");
+    expect(rootEnvRaw).not.toContain("GRAFANA_ADMIN_PASSWORD");
+    expect(rootEnvRaw).not.toContain("GF_SECURITY_ADMIN_PASSWORD");
+
+    const composeRaw = fs.readFileSync(path.join(obsDir, "docker-compose.yml"), "utf8");
+    expect(composeRaw).toContain('"127.0.0.1:3100:3100"');
+    expect(composeRaw).toContain('"127.0.0.1:3000:3000"');
+    expect(composeRaw).toContain("- ./.env");
+    expect(composeRaw).not.toContain("../.env");
+
     expect(harness.logs.join("\n")).not.toContain(sentinel);
   });
 

@@ -1,13 +1,39 @@
 # island-router-mcp
 
+[![CI](https://github.com/thebdag/island-router-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/thebdag/island-router-mcp/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/thebdag/island-router-mcp/actions/workflows/codeql.yml/badge.svg)](https://github.com/thebdag/island-router-mcp/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/thebdag/island-router-mcp/badge)](https://scorecard.dev/viewer/?uri=github.com/thebdag/island-router-mcp)
+[![npm version](https://img.shields.io/npm/v/island-router-mcp)](https://www.npmjs.com/package/island-router-mcp)
+[![Node >=22](https://img.shields.io/node/v/island-router-mcp)](https://nodejs.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Unofficial agent tooling for [Island Router](https://docs.islandrouter.com/) (firmware 2.3.2–4.1). Not affiliated with PERFTECH, INC.
 
-Two surfaces share `src/core/`:
+Three surfaces share a single core (`src/core/`):
 
-- **island-axi** — agent CLI. TOON output, contextual help, `--confirm` on writes.
-- **MCP** — four tools for hosts that only speak MCP.
+- **island-axi** — primary agent CLI. Token-efficient TOON output, contextual help, `--confirm` on writes.
+- **MCP** — four progressive meta-tools (`island_list_devices`, `island_actions`, `island_query`, `island_configure`) for MCP-only hosts.
+- **Google ADK Workflows** — optional autonomous fleet-audit and pre-flight firmware upgrade agents with Human-in-the-Loop confirmation gates.
 
 Agents: start at [`AGENTS.md`](AGENTS.md).
+
+## Architecture
+
+```mermaid
+flowchart TD
+    AXI["island-axi CLI (TOON)"] --> CORE
+    MCP["MCP Server (4 meta-tools)"] --> CORE
+    ADK["Google ADK Workflows"] --> CORE
+
+    CORE["src/core/ (Query · Configure · Fleet Audit · Firmware Snapshot)"]
+    CORE --> SSH["islandSsh (Interactive SSH + Host-Key Verification)"]
+    CORE --> ALLOW["allowedCommands (Read-Only show Allowlist)"]
+    CORE --> PARSE["parsers (Structured CLI → Typed Data)"]
+
+    SSH --> ROUTER["Island Router (SSH)"]
+    ALLOW --> ROUTER
+    PARSE --> ROUTER
+```
 
 ## Start
 
@@ -80,6 +106,8 @@ npm start                               # MCP server on stdio
 | `ROUTER_PORT` | Fallback SSH port | `22` |
 | `ROUTER_USER` | Fallback username | `admin` |
 | `ISLAND_DEVICE_ID` | Fallback device id | `island-default` |
+| `ROUTER_KNOWN_HOSTS` | Custom SSH `known_hosts` path for host-key verification | `~/.ssh/known_hosts` |
+| `ISLAND_SSH_INSECURE_HOST_KEY` | Set `true` to skip SSH host-key verification (isolated lab only) | `false` |
 
 `ROUTER_IP` wins over `ROUTER_HOST`. Set a password or a key.
 
@@ -98,14 +126,14 @@ Cursor (`~/.cursor/mcp.json`) and Claude Desktop use a `mcpServers` wrapper. Ant
       "command": "node",
       "args": ["/absolute/path/to/island-router-mcp/build/server.js"],
       "env": {
-        "ISLAND_DEVICE_INVENTORY": "/absolute/path/to/island-router-mcp/devices.json",
-        "ROUTER_IP": "192.168.2.1",
-        "ROUTER_PASS": "your-router-password"
+        "ISLAND_DEVICE_INVENTORY": "/absolute/path/to/island-router-mcp/devices.json"
       }
     }
   }
 }
 ```
+
+Keep secrets out of MCP client JSON configs — credentials are loaded automatically from `0600` `~/.island-router/.env` (or `./.env`).
 
 Claude Desktop paths: `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), `%APPDATA%\Claude\claude_desktop_config.json` (Windows).
 
@@ -117,7 +145,11 @@ Syslog `level` is a number 0–7. Config runs from the global prompt (`end` leav
 
 ## Safety
 
-Reads run allowlisted `show` commands. Writes check MAC, IP, and hostname values before SSH. Router passwords and Grafana admin passwords stay in `0600` `.env` (never written to `devices.json` or printed to stdout/stderr). The package runs strictly local-first with zero third-party telemetry.
+- **SSH host-key verification:** Verified against `~/.ssh/known_hosts`, `ROUTER_KNOWN_HOSTS`, or per-device `hostKeyFingerprint` by default (explicit opt-in `ISLAND_SSH_INSECURE_HOST_KEY=true` for isolated lab setups).
+- **Allowlisted reads & validated writes:** Reads run allowlisted `show` commands (`src/allowedCommands.ts`); writes validate MAC, IP, hostname, and control characters before SSH and require explicit confirmation (`--confirm`, `confirmation_phrase: "apply_change"`, or ADK HITL).
+- **Local-first isolation:** Router credentials stay in `0600` `~/.island-router/.env` (never written to `devices.json` or stdout/stderr), optional Grafana credentials live in `observability/.env`, local Loki/Grafana ports bind to loopback (`127.0.0.1`), and the package ships with zero third-party telemetry.
+
+See [`SECURITY.md`](SECURITY.md) for the full threat model and private vulnerability reporting process.
 
 ## Skills
 

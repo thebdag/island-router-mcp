@@ -16,9 +16,79 @@ export function validateIp(ip: string): void {
   }
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const SHELL_META_RE = /[;&|`$(){}]/;
+
 export function validateSafe(value: string, label: string): void {
-  if (/[;&|`$(){}]/.test(value)) {
+  if (CONTROL_CHAR_RE.test(value)) {
+    throw new Error(`Invalid ${label} — contains control characters`);
+  }
+  if (SHELL_META_RE.test(value)) {
     throw new Error(`Invalid ${label} — contains shell metacharacters`);
+  }
+}
+
+export function validateSingleToken(value: string, label: string): void {
+  validateSafe(value, label);
+  if (!value || /\s/.test(value)) {
+    throw new Error(
+      `Invalid ${label}: '${value}' (must be a single non-empty token without whitespace)`,
+    );
+  }
+}
+
+export function validateHostname(hostname: string): void {
+  validateSafe(hostname, "hostname");
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/.test(hostname)) {
+    throw new Error(
+      `Invalid hostname: '${hostname}' (expected 1–63 RFC-style characters [a-zA-Z0-9._-], starting with alphanumeric)`,
+    );
+  }
+}
+
+export function validatePort(port: number): void {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid port: '${port}' (must be an integer 1–65535)`);
+  }
+}
+
+export function validateSyslogLevel(level: number): void {
+  if (!Number.isInteger(level) || level < 0 || level > 7) {
+    throw new Error(`Invalid syslog level: '${level}' (must be an integer 0–7)`);
+  }
+}
+
+export function validateSyslogProtocol(protocol: string): "udp" | "tcp" {
+  validateSafe(protocol, "protocol");
+  const normalized = protocol.toLowerCase();
+  if (normalized !== "udp" && normalized !== "tcp") {
+    throw new Error(`Invalid syslog protocol: '${protocol}' (must be 'udp' or 'tcp')`);
+  }
+  return normalized;
+}
+
+export function validateLedLevel(level: number): void {
+  if (!Number.isInteger(level) || level < 0 || level > 100) {
+    throw new Error(`Invalid led_level: '${level}' (must be an integer 0–100)`);
+  }
+}
+
+export function validateDhcpLease(lease: number): void {
+  if (!Number.isSafeInteger(lease) || lease < 1) {
+    throw new Error(`Invalid dhcp_lease: '${lease}' (must be a positive integer in seconds)`);
+  }
+}
+
+export function validateDescription(desc: string): void {
+  validateSafe(desc, "description");
+  if (/["\\]/.test(desc)) {
+    throw new Error("Invalid description — cannot contain double quotes or backslashes");
+  }
+  if (desc.length > 128) {
+    throw new Error(
+      `Invalid description — exceeds maximum length of 128 characters (got ${desc.length})`,
+    );
   }
 }
 
