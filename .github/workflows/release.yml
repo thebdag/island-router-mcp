@@ -166,9 +166,14 @@ jobs:
       - name: Publish package to npm with OIDC provenance
         if: needs.verify.outputs.is_dry_run != 'true'
         env:
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
           TARBALL: ${{ needs.verify.outputs.tarball }}
         run: |
-          npm publish "./release-artifacts/${TARBALL}" --provenance --access public
+          if npm view "island-router-mcp@${RELEASE_VERSION}" version >/dev/null 2>&1; then
+            echo "island-router-mcp@${RELEASE_VERSION} is already published on npm — skipping npm publish."
+          else
+            npm publish "./release-artifacts/${TARBALL}" --provenance --access public
+          fi
 
       - name: Create GitHub Release
         if: needs.verify.outputs.is_dry_run != 'true'

@@ -11,6 +11,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 ### Changed
 - Bump `vitest` and `@vitest/coverage-v8` to 5.1.2 (coupled peer versions).
 - Bumped `@clack/prompts` 0.10 -> 1.9; adapted installer prompts (`src/installer/prompts.ts`) to clack 1.x validator and spinner APIs.
+- Bumped `@types/node`, minor/patch npm dependencies, and GitHub Actions workflow versions (`actions/checkout@v7`, `actions/setup-node@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `github/codeql-action@v4`, `actions/dependency-review-action@v4`).
+
+---
+
+## [0.6.0] — 2026-12-02
 
 ### Added
 - **CI/CD, Security, and OIDC Release Automation (`.github/`, `scripts/`)**:
