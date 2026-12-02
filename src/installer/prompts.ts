@@ -172,11 +172,22 @@ export function unwrapPrompt<T>(
   return value as T;
 }
 
+/** clack 1.x passes `string | undefined` to validators; normalize to string. */
+function wrapValidate<
+  O extends { validate?: (value: string) => string | Error | undefined },
+>(opts: O) {
+  const { validate, ...rest } = opts;
+  return {
+    ...rest,
+    validate: validate ? (value: string | undefined) => validate(value ?? "") : undefined,
+  };
+}
+
 /** Default interactive prompt adapter backed by @clack/prompts. */
 export function createClackPromptAdapter(caps: TerminalCapabilities): PromptAdapter {
   return {
-    text: (opts) => clack.text(opts),
-    password: (opts) => clack.password(opts),
+    text: (opts) => clack.text(wrapValidate(opts)),
+    password: (opts) => clack.password(wrapValidate(opts)),
     confirm: (opts) => clack.confirm(opts),
     select: <T extends string>(opts: SelectPromptOptions<T>) =>
       clack.select({
@@ -207,8 +218,9 @@ export function createClackPromptAdapter(caps: TerminalCapabilities): PromptAdap
           const sym = getSymbols(caps.isUnicode);
           const icon =
             status === "pass" ? sym.pass : status === "warn" ? sym.warn : sym.fail;
-          const code = status === "fail" ? 1 : 0;
-          s.stop(`${icon} ${msg} (${elapsed})`, code);
+          const text = `${icon} ${msg} (${elapsed})`;
+          if (status === "fail") s.error(text);
+          else s.stop(text);
         },
       };
     },
