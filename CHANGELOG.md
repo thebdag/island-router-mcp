@@ -8,6 +8,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+### Security
+- Added property-based fuzz testing (`fast-check` in `test/fuzz.test.ts`) covering all input validators (`src/core/validate.ts`), command allowlist (`src/allowedCommands.ts`), filesystem path confinement (`src/safePath.ts`), and all 18 CLI output parsers (`src/parsers/*`).
+- Declared `registry-url: https://registry.npmjs.org` in `.github/workflows/release.yml` (preserving OIDC Trusted Publishing by unsetting the placeholder `NPM_CONFIG_USERCONFIG`) for OpenSSF Scorecard Packaging verification.
+- Added `.github/CODEOWNERS` alongside stricter `main` branch protection rules and GitHub Immutable Releases.
+
 ---
 
 ## [0.6.2] — 2026-12-02
