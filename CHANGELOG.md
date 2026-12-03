@@ -13,6 +13,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 - Declared `registry-url: https://registry.npmjs.org` in `.github/workflows/release.yml` (preserving OIDC Trusted Publishing by unsetting the placeholder `NPM_CONFIG_USERCONFIG`) for OpenSSF Scorecard Packaging verification.
 - Added `.github/CODEOWNERS` alongside stricter `main` branch protection rules and GitHub Immutable Releases.
 
+### Changed
+- Added the OpenSSF Best Practices Passing badge (`17418`) to `README.md` and documented the PR testing policy in `CONTRIBUTING.md`.
+
 ---
 
 ## [0.6.2] — 2026-12-02

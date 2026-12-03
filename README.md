@@ -3,6 +3,7 @@
 [![CI](https://github.com/thebdag/island-router-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/thebdag/island-router-mcp/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/thebdag/island-router-mcp/actions/workflows/codeql.yml/badge.svg)](https://github.com/thebdag/island-router-mcp/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/thebdag/island-router-mcp/badge)](https://scorecard.dev/viewer/?uri=github.com/thebdag/island-router-mcp)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17418/badge)](https://www.bestpractices.dev/projects/17418)
 [![npm version](https://img.shields.io/npm/v/island-router-mcp)](https://www.npmjs.com/package/island-router-mcp)
 [![Node >=22](https://img.shields.io/node/v/island-router-mcp)](https://nodejs.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
