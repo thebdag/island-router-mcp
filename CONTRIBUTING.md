@@ -14,6 +14,10 @@ npm run verify:invariants
 npm run verify:pack
 ```
 
+## Testing
+
+Every pull request that adds a feature or fixes a bug must include corresponding Vitest unit or regression tests in `test/` and pass `npm run typecheck`, `npm test`, and `npm run verify:invariants`.
+
 ## Releases
 
 Tagged releases (`vX.Y.Z`) trigger `.github/workflows/release.yml`, which validates tag/version parity, runs the full verification + tarball smoke gate, publishes to npm via Trusted Publishing (OIDC + SLSA provenance), and creates a GitHub Release with `CHANGELOG.md` notes and checksums. You can run a safe dry-run anytime via the workflow's `workflow_dispatch` trigger (`dry_run: true`).
