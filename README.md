@@ -38,7 +38,9 @@ flowchart TD
 
 ## Start
 
-Node.js 22+. SSH to the router (password or key).
+**Requirements**
+Node.js 22+. 
+SSH to the router (password or key).
 
 ### One-step guided installer (recommended)
 
