@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+### Security
+- Bumped transitive `express-rate-limit` from 8.7.1 to 8.7.5 to clear GHSA-cppf-2hm6-mrvm (`@modelcontextprotocol/sdk` range `^8.2.1`).
+
 ### Added
 - Unit tests covering CLI output parsers (`test/parsers.test.ts`), core query/configure dispatch and validators (`test/core-dispatch.test.ts`), AXI CLI commands (`test/cli-commands.test.ts`), and device inventory loading (`test/devices.test.ts`), raising statement coverage above 80% with an enforced 80% statement coverage threshold in `vitest.config.ts`.
 - `GOVERNANCE.md` documenting project roles, decision-making, and OIDC release access continuity, plus a Roadmap section in `README.md` and DCO 1.1 sign-off / signed release tag guidance in `CONTRIBUTING.md` for OpenSSF Best Practices Silver alignment.
