@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+---
+
+## [0.8.0] — 2026-12-11
+
 ### Added
 - The guided installer can register the MCP server with Claude Code (user scope) through `claude mcp add-json`, alongside Cursor, Claude Desktop, and Antigravity. It does not edit `~/.claude.json` directly, because a running Claude Code session rewrites that file. If the `claude` CLI is missing or the command fails, the installer prints the exact command to run. `CLAUDE_CONFIG_DIR` is respected.
 
