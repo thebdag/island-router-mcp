@@ -88,7 +88,7 @@ node build/cli/island-axi.js          # AXI home (devices + help)
 node build/cli/island-axi.js --help
 ```
 
-Secrets: `devices.json` (gitignored) or `ROUTER_IP` + `ROUTER_PASS` / `ROUTER_KEY`. Never commit secrets.
+Secrets: router password in the OS keychain (`src/credentialStore.ts`, service `island-router-mcp`, account `router:<device id>`), else `ROUTER_PASS` / `ROUTER_KEY`. Tests run with `ISLAND_KEYCHAIN=off` and inject an in-memory store; never touch the real keychain in tests. Never commit secrets.
 
 ## Definition of done (agent PRs)
 

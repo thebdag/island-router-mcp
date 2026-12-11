@@ -15,6 +15,11 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import {
+  getDefaultSecretStore,
+  readRouterPassword,
+  type SecretStore,
+} from "./credentialStore.js";
 import { resolveLocalPath } from "./safePath.js";
 
 // ─── Device configuration ────────────────────────────────────────────────────
@@ -462,6 +467,34 @@ function readPrivateKey(keyPath: string): Buffer {
 // ─── Connection ──────────────────────────────────────────────────────────────
 
 /**
+ * Pick the SSH password for a device, in order: explicit argument,
+ * ROUTER_PASS env var (from the shell or a `.env`), then the OS keychain.
+ */
+export async function resolveRouterPassword(
+  device: DeviceConfig,
+  password?: string,
+  store: SecretStore | undefined = getDefaultSecretStore(),
+): Promise<string> {
+  if (password) {
+    return password;
+  }
+  const envPass = process.env["ROUTER_PASS"];
+  if (envPass) {
+    return envPass;
+  }
+  const saved = await readRouterPassword(store, device.id);
+  if (saved.password) {
+    return saved.password;
+  }
+  const keychainNote = saved.error
+    ? ` The OS keychain could not be read (${saved.error}); unlock it and try again.`
+    : "";
+  throw new Error(
+    `No saved password for device '${device.id}'.${keychainNote} Run \`npx island-router-mcp\` to save it, or set ROUTER_PASS.`,
+  );
+}
+
+/**
  * Open an interactive shell session to the Island Router.
  *
  * Automatically:
@@ -504,16 +537,8 @@ export async function openSession(
         `authMethod is 'key' for device '${device.id}', but neither ROUTER_KEY env var nor privateKeyPath is set`,
       );
     }
-  } else if (password) {
-    connectConfig.password = password;
   } else {
-    const envPass = process.env["ROUTER_PASS"];
-    if (!envPass) {
-      throw new Error(
-        `No password provided for device '${device.id}' and ROUTER_PASS env var is not set`,
-      );
-    }
-    connectConfig.password = envPass;
+    connectConfig.password = await resolveRouterPassword(device, password);
   }
 
   return new Promise<ShellSession>((resolve, reject) => {

@@ -48,7 +48,7 @@ SSH to the router (password or key).
 npx island-router-mcp
 ```
 
-The guided installer validates your Island Router SSH connection (`show version`), saves `~/.island-router/devices.json` and `0600` `~/.island-router/.env` (safely quoting special-character passwords), wires Cursor / Claude Desktop / Antigravity MCP configs with automatic timestamped backups, installs `island-axi` SessionStart hooks, and optionally sets up a local Docker Grafana/Loki/Promtail observability stack (or connects to an existing receiver) with customizable `show history` traffic ETL and custom monitoring panels.
+The guided installer validates your Island Router SSH connection (`show version`), saves `~/.island-router/devices.json`, stores the router password in your OS keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service; falls back to a `0600` `~/.island-router/.env` when no keychain is available), wires Cursor / Claude Desktop / Antigravity MCP configs with automatic timestamped backups, installs `island-axi` SessionStart hooks, and optionally sets up a local Docker Grafana/Loki/Promtail observability stack (or connects to an existing receiver) with customizable `show history` traffic ETL and custom monitoring panels.
 
 Published npm binaries:
 
@@ -104,7 +104,8 @@ npm start                               # MCP server on stdio
 | --- | --- | --- |
 | `ISLAND_DEVICE_INVENTORY` | Path to `devices.json` | `./devices.json`, then `~/.island-router/devices.json` |
 | `ROUTER_IP` | Fallback host (`ROUTER_HOST` is the legacy alias) | `192.168.2.1` |
-| `ROUTER_PASS` | Fallback password | — |
+| `ROUTER_PASS` | Password override (beats the OS keychain) | — |
+| `ISLAND_KEYCHAIN` | Set to `off` to skip the OS keychain and keep the password in `.env` | on |
 | `ROUTER_KEY` | Fallback private key text | — |
 | `ROUTER_PORT` | Fallback SSH port | `22` |
 | `ROUTER_USER` | Fallback username | `admin` |
@@ -136,7 +137,7 @@ Cursor (`~/.cursor/mcp.json`) and Claude Desktop use a `mcpServers` wrapper. Ant
 }
 ```
 
-Keep secrets out of MCP client JSON configs — credentials are loaded automatically from `0600` `~/.island-router/.env` (or `./.env`).
+Keep secrets out of MCP client JSON configs. The server finds the router password automatically: first `ROUTER_PASS` (shell or `./.env` / `~/.island-router/.env`), then the OS keychain entry the installer saved. On macOS, the first connection may show a one-time Keychain prompt; choose **Always Allow**.
 
 Claude Desktop paths: `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), `%APPDATA%\Claude\claude_desktop_config.json` (Windows).
 
@@ -150,7 +151,7 @@ Syslog `level` is a number 0–7. Config runs from the global prompt (`end` leav
 
 - **SSH host-key verification:** Verified against `~/.ssh/known_hosts`, `ROUTER_KNOWN_HOSTS`, or per-device `hostKeyFingerprint` by default (explicit opt-in `ISLAND_SSH_INSECURE_HOST_KEY=true` for isolated lab setups).
 - **Allowlisted reads & validated writes:** Reads run allowlisted `show` commands (`src/allowedCommands.ts`); writes validate MAC, IP, hostname, and control characters before SSH and require explicit confirmation (`--confirm`, `confirmation_phrase: "apply_change"`, or ADK HITL).
-- **Local-first isolation:** Router credentials stay in `0600` `~/.island-router/.env` (never written to `devices.json` or stdout/stderr), optional Grafana credentials live in `observability/.env`, local Loki/Grafana ports bind to loopback (`127.0.0.1`), and the package ships with zero third-party telemetry.
+- **Local-first isolation:** The router password lives in the OS keychain (or a `0600` `~/.island-router/.env` when no keychain exists) and is never written to `devices.json`, MCP client configs, or stdout/stderr; optional Grafana credentials live in `observability/.env`, local Loki/Grafana ports bind to loopback (`127.0.0.1`), and the package ships with zero third-party telemetry.
 
 See [`SECURITY.md`](SECURITY.md) for the full threat model and private vulnerability reporting process.
 
