@@ -44,6 +44,8 @@ export interface InstallSummary {
     port: number;
     username: string;
     authMethod: "password" | "key";
+    /** Where the password was saved, e.g. "macOS Keychain" (set when entered this run). */
+    passwordStore?: string;
     verified: boolean;
     firmware?: string;
     hostname?: string;
@@ -386,6 +388,7 @@ export function renderSummaryCard(
     const details = [
       `User: ${r.username}`,
       `Auth: ${r.authMethod}`,
+      r.passwordStore ? `Password: ${r.passwordStore}` : null,
       r.firmware ? `FW: ${r.firmware}` : null,
       r.hostname ? `Host: ${r.hostname}` : null,
     ].filter(Boolean);

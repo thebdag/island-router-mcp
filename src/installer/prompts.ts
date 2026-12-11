@@ -11,6 +11,7 @@ import os from "node:os";
 import { promisify } from "node:util";
 import { installSessionStartHooks } from "axi-sdk-js";
 import { configSyslog } from "../core/configure.js";
+import type { SecretStore } from "../credentialStore.js";
 import { withSession } from "../core/session.js";
 import { runCommand, type DeviceConfig } from "../islandSsh.js";
 import { parseVersion, type VersionInfo } from "../parsers/system.js";
@@ -158,6 +159,8 @@ export interface InstallerDeps {
   randomHex: (bytes: number) => string;
   detectLanIpv4: () => string;
   sleep: (ms: number) => Promise<void>;
+  /** OS keychain for the router password; `undefined` means use `.env` only. */
+  secrets: SecretStore | undefined;
 }
 
 /** Throw InstallerCancelledError if a prompt returned a cancellation symbol. */

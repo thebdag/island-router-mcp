@@ -629,6 +629,100 @@ describe("guided installer end-to-end workflows", () => {
     ]);
   });
 
+  it("stores the router password in the OS keychain, migrates old .env passwords, and lets re-runs keep it", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const keychain = new Map<string, string>();
+    const secrets = {
+      label: "Test Keychain",
+      get: async (a: string) => keychain.get(a),
+      set: async (a: string, s: string) => {
+        keychain.set(a, s);
+      },
+      delete: async (a: string) => {
+        keychain.delete(a);
+      },
+    };
+    const mockRouter: RouterAdapter = {
+      testConnection: vi.fn().mockResolvedValue({
+        firmware: "4.1",
+        model: "",
+        serialNumber: "",
+        uptime: "",
+        buildDate: "",
+        hostname: "Router",
+        raw: "",
+      }),
+      configureSyslog: vi.fn(),
+    };
+    const baseDeps = {
+      router: mockRouter,
+      axiHooks: { installHooks: vi.fn() },
+      homeDir: tempHome,
+      caps: { isColor: false, isUnicode: true, columns: 100 },
+      secrets,
+    };
+
+    // Simulate an older install that kept the password in plain text
+    fs.mkdirSync(configRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(configRoot, "devices.json"),
+      JSON.stringify([
+        { id: "island-edge-1", host: "192.168.2.1", port: 22, username: "admin", authMethod: "password" },
+      ]),
+    );
+    fs.writeFileSync(path.join(configRoot, ".env"), "ROUTER_IP=192.168.2.1\nROUTER_PASS='Legacy!Pass'\n");
+
+    // Re-run "update_router" and press Enter at the password prompt to keep the saved one
+    const harness = createScriptedPrompts([
+      "update_router",
+      "island-edge-1",
+      "192.168.2.1",
+      "22",
+      "admin",
+      "password",
+      "",
+      "Primary",
+    ]);
+    const run = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot,
+      deps: { ...baseDeps, prompts: harness.adapter },
+    });
+
+    expect(run.exitCode).toBe(0);
+    expect(mockRouter.testConnection).toHaveBeenCalledWith(expect.anything(), "Legacy!Pass");
+    expect(keychain.get("router:island-edge-1")).toBe("Legacy!Pass");
+    expect(run.summary?.router?.passwordStore).toBe("Test Keychain");
+    const envRaw = fs.readFileSync(path.join(configRoot, ".env"), "utf8");
+    expect(envRaw).not.toContain("ROUTER_PASS");
+    expect(harness.logs.join("\n")).toContain("Moved the saved router password");
+    expect(harness.logs.join("\n")).not.toContain("Legacy!Pass");
+
+    // Fresh reset also clears the keychain entry
+    const resetHarness = createScriptedPrompts([
+      "fresh_reset",
+      "island-edge-1",
+      "192.168.2.1",
+      "22",
+      "admin",
+      "key",
+      "~/.ssh/id_ed25519",
+      "Primary",
+      [],
+      false,
+      false,
+    ]);
+    const reset = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot,
+      deps: { ...baseDeps, prompts: resetHarness.adapter },
+    });
+    expect(reset.exitCode).toBe(0);
+    expect(keychain.size).toBe(0);
+  });
+
   it("supports non-TTY --help / --version (exit 0) and fast-fails piped stdin with exit 2 (REQ-NFR-001, REQ-NFR-004, REQ-ERR-001)", async () => {
     const installBin = path.resolve("build/cli/install.js");
     if (!fs.existsSync(installBin)) {

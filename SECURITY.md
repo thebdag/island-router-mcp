@@ -50,7 +50,7 @@ Please include:
 - Mutations execute from Island Router's global prompt (never Cisco `configure terminal`) and persist via `write memory`.
 
 ### 4. Local-First Credential & Service Isolation
-- The guided installer stores `~/.island-router/` with `0700` permissions and `~/.island-router/.env` with `0600` permissions (single-quoting special characters in passwords).
+- The guided installer stores the router SSH password in the OS keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service). It falls back to `~/.island-router/.env` with `0600` permissions (in a `0700` directory) only when no keychain is available or `ISLAND_KEYCHAIN=off`. Plain-text `ROUTER_PASS` values from older installs are moved into the keychain on the next installer run.
 - Router secrets are never written to `devices.json`, MCP client configs, or stdout/stderr.
 - Optional local observability stacks isolate Grafana credentials in `observability/.env` (`0600`) and bind Loki and Grafana HTTP ports to loopback (`127.0.0.1`) so dashboards are not exposed to the LAN by default.
 - The published package contains zero third-party telemetry.

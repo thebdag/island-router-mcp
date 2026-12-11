@@ -5,6 +5,7 @@
  */
 
 import { validateIp, validateSafe } from "../../core/validate.js";
+import { readRouterPassword } from "../../credentialStore.js";
 import type { DeviceConfig } from "../../islandSsh.js";
 import type { VersionInfo } from "../../parsers/system.js";
 import { PathAccessError, resolveLocalPath } from "../../safePath.js";
@@ -25,7 +26,7 @@ const USERNAME_RE = /^[a-zA-Z0-9._-]{1,64}$/;
 export function validateDeviceIdInput(value: string): string | undefined {
   const trimmed = value.trim();
   if (!trimmed) {
-    return "Device ID is required (e.g. island-edge-1)";
+    return "Router name is required (any label, e.g. island-edge-1)";
   }
   try {
     validateSafe(trimmed, "device ID");
@@ -33,7 +34,7 @@ export function validateDeviceIdInput(value: string): string | undefined {
     return err instanceof Error ? err.message : String(err);
   }
   if (!DEVICE_ID_RE.test(trimmed)) {
-    return "Device ID may only contain letters, digits, '.', '_' and '-'";
+    return "Router name may only contain letters, digits, '.', '_' and '-'";
   }
   return undefined;
 }
@@ -143,7 +144,7 @@ export async function runRouterStep(
     const id = unwrapPrompt(
       prompts,
       await prompts.text({
-        message: "Island Router device ID",
+        message: "Name for this router (your own label, not a serial number; press Enter to keep the default)",
         placeholder: defaultId,
         defaultValue: defaultId,
         initialValue: defaultId,
@@ -209,13 +210,19 @@ export async function runRouterStep(
     let privateKeyPath: string | undefined;
 
     if (authMethod === "password") {
-      password = unwrapPrompt(
+      // Offer to reuse a password already saved in the OS keychain for this router.
+      const saved = (await readRouterPassword(deps.secrets, id)).password;
+      const entered = unwrapPrompt(
         prompts,
         await prompts.password({
-          message: "Router SSH password (input hidden)",
-          validate: (val) => (val.length === 0 ? "Password cannot be empty" : undefined),
+          message: saved
+            ? "Router SSH password (input hidden; leave blank to keep the saved one)"
+            : "Router SSH password (input hidden)",
+          validate: (val) =>
+            val.length === 0 && !saved ? "Password cannot be empty" : undefined,
         }),
       );
+      password = entered.length > 0 ? entered : saved;
     } else {
       const rawKeyPath = unwrapPrompt(
         prompts,
@@ -283,7 +290,15 @@ export async function runRouterStep(
         const safeMessage = redactSecrets(rawMessage, [password]);
         spin.stop(`SSH connection check failed: ${safeMessage}`, "fail");
 
-        if (isAuthFailureMessage(safeMessage)) {
+        const authFailed = isAuthFailureMessage(safeMessage);
+        const keyRejected = authFailed && device.authMethod === "key";
+        if (keyRejected) {
+          prompts.warn(
+            "The router rejected your SSH key. Usually this means the router does not have your public key yet. Choose \"Re-enter\" and pick Password instead (it is saved securely in your OS keychain). Island Router waits 60 seconds after a failed login before it accepts another.",
+          );
+          // Steer the re-entry form toward password login.
+          defaultAuth = "password";
+        } else if (authFailed) {
           prompts.warn(
             "Authentication failed. Island Router enforces a 60-second SSH rate-limit cooldown after failed logins. Also verify special characters (!, @, ^, &) in your password.",
           );
@@ -297,6 +312,7 @@ export async function runRouterStep(
           prompts,
           await prompts.select<"retry" | "reenter" | "save_unverified">({
             message: "How would you like to proceed?",
+            initialValue: keyRejected ? "reenter" : "retry",
             options: [
               { value: "retry", label: "Retry SSH connection" },
               { value: "reenter", label: "Re-enter router host or credentials" },

@@ -3,6 +3,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
+    // Never touch the developer's real OS keychain; tests inject an in-memory store.
+    env: { ISLAND_KEYCHAIN: "off" },
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],

@@ -8,6 +8,19 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+### Security
+- The guided installer now saves the router SSH password in the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) through `@napi-rs/keyring`, instead of plain text in `.env`. When no keychain is available (headless Linux, WSL, Docker) or `ISLAND_KEYCHAIN=off`, it falls back to the private `0600` `.env` and says so.
+- Existing installs: the next installer run moves a plain-text `ROUTER_PASS` from `~/.island-router/.env` into the keychain, and deletes it from `.env` only after the keychain copy reads back.
+- On Linux the keychain is pinned to Secret Service, so a password is never put in the kernel keyring, which is wiped at logout.
+- Fresh reset also removes the router password from the keychain.
+
+### Changed
+- The SSH layer looks up the password in this order: explicit argument, `ROUTER_PASS`, OS keychain. A missing password now tells the user how to fix it.
+- Re-running the installer offers "leave blank to keep the saved one" at the password prompt.
+- When the router rejects an SSH key, the installer explains that the router probably lacks the public key and steers the retry toward password login.
+- The router name prompt now says it is your own label, not a serial number.
+- The summary card shows where the password was saved.
+
 ---
 
 ## [0.6.3] — 2026-12-02

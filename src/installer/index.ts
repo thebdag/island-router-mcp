@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createOsSecretStore } from "../credentialStore.js";
 import type { DeviceConfig } from "../islandSsh.js";
 import { PathAccessError, resolveLocalPath } from "../safePath.js";
 import {
@@ -25,6 +26,12 @@ import {
 } from "./prompts.js";
 import { runAiClientsStep, type AiClientPatchResult } from "./steps/aiClients.js";
 import { runAxiHooksStep, type AxiHooksStepResult } from "./steps/axiHooks.js";
+import {
+  forgetRouterPasswords,
+  migrateEnvPassword,
+  readEnvFile,
+  storeRouterPassword,
+} from "./steps/credentials.js";
 import { runGrafanaStep, type GrafanaStepResult } from "./steps/grafana.js";
 import { redactSecrets, runRouterStep } from "./steps/router.js";
 import {
@@ -140,6 +147,10 @@ export function buildDefaultDeps(overrides?: Partial<InstallerDeps>): InstallerD
     randomHex: overrides?.randomHex ?? defaultRandomHex,
     detectLanIpv4: overrides?.detectLanIpv4 ?? detectPrimaryLanIpv4,
     sleep: overrides?.sleep ?? defaultSleep,
+    secrets:
+      overrides && "secrets" in overrides
+        ? overrides.secrets
+        : createOsSecretStore(platform, env),
   };
 }
 
@@ -242,6 +253,11 @@ export async function runInstaller(
       );
 
       if (mode === "fresh_reset") {
+        const previousDeviceId = readEnvFile(existing.envPath)["ISLAND_DEVICE_ID"];
+        await forgetRouterPasswords(deps.secrets, [
+          ...existing.existingDevices.map((d) => d.id),
+          ...(previousDeviceId ? [previousDeviceId] : []),
+        ]);
         resetConfigRoot(configRoot);
         ensureConfigRoot(configRoot, platform);
       }
@@ -249,6 +265,23 @@ export async function runInstaller(
 
     const devicesPath = path.join(configRoot, "devices.json");
     const envPath = path.join(configRoot, ".env");
+
+    // Move a plain-text ROUTER_PASS from an older install into the OS keychain.
+    if (existing.exists && mode !== "fresh_reset") {
+      const migration = await migrateEnvPassword(
+        deps.secrets,
+        envPath,
+        existing.existingDevices,
+        platform,
+      );
+      if (migration.status === "moved") {
+        prompts.success(`Moved the saved router password from ${envPath} into the ${migration.label}`);
+      } else if (migration.status === "kept") {
+        prompts.warn(
+          `Router password stays in the private 0600 ${envPath}: ${migration.reason}`,
+        );
+      }
+    }
 
     const runRouter = mode === "first_run" || mode === "fresh_reset" || mode === "update_router";
     const runClients = mode === "first_run" || mode === "fresh_reset" || mode === "rewire_clients";
@@ -268,6 +301,7 @@ export async function runInstaller(
     let routerVerified = false;
     let routerFirmware: string | undefined;
     let routerHostname: string | undefined;
+    let passwordStore: string | undefined;
 
     if (runRouter) {
       currentStep += 1;
@@ -295,12 +329,27 @@ export async function runInstaller(
         ROUTER_USER: routerResult.device.username,
       };
       if (routerResult.device.authMethod === "password" && routerResult.password !== undefined) {
-        envUpdates["ROUTER_PASS"] = routerResult.password;
+        const saved = await storeRouterPassword(
+          deps.secrets,
+          routerResult.device.id,
+          routerResult.password,
+        );
+        envUpdates["ROUTER_PASS"] = saved.envValue;
+        passwordStore =
+          saved.result.location === "keychain" ? saved.result.label : "0600 .env file";
+        if (saved.result.location === "keychain") {
+          prompts.success(`Saved router password to the ${saved.result.label}`);
+        } else {
+          prompts.warn(
+            `No OS keychain available (${saved.result.reason}). Saved the router password in the private 0600 ${envPath} instead.`,
+          );
+        }
       } else if (routerResult.device.authMethod === "key") {
         envUpdates["ROUTER_PASS"] = null;
+        await forgetRouterPasswords(deps.secrets, [routerResult.device.id]);
       }
       upsertEnvFile(envPath, envUpdates, platform);
-      prompts.success(`Saved inventory to ${devicesPath} and 0600 credentials to ${envPath}`);
+      prompts.success(`Saved router settings to ${devicesPath} and ${envPath}`);
     }
 
     let aiClients: AiClientPatchResult[] = [];
@@ -357,6 +406,7 @@ export async function runInstaller(
             port: activeDevice.port,
             username: activeDevice.username,
             authMethod: activeDevice.authMethod,
+            passwordStore,
             verified: routerVerified,
             firmware: routerFirmware,
             hostname: routerHostname,
