@@ -41,7 +41,7 @@ flowchart TD
 **Requirements**
 Node.js 22+. 
 SSH to the router (password or key).
-The router's SSH host key trusted on this computer (run `ssh admin@<router-ip>` once and accept it; the installer tells you how if it is missing).
+The router's SSH host key trusted on this computer. If it is not, the installer shows the key's fingerprint and offers to trust and pin it in `devices.json` (asked separately, default No; only say yes on your own network). You can also run `ssh admin@<router-ip>` once and accept it.
 
 ### One-step guided installer (recommended)
 

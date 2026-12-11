@@ -22,7 +22,7 @@ import {
   type ObservabilityTemplateOptions,
 } from "../templates/observability.js";
 import { redactSecrets, validatePortInput } from "./router.js";
-import { atomicWriteFileSync, upsertEnvFile } from "./storage.js";
+import { atomicWriteFileSync, readComposeEnvValue, upsertEnvFile } from "./storage.js";
 
 export interface GrafanaStepContext {
   configRoot: string;
@@ -36,6 +36,8 @@ export interface GrafanaStepContext {
    * router). `external` is true for actions that keep running or live on another machine.
    */
   onChange?: (what: string, external?: boolean) => void;
+  /** Grafana admin password saved before a Fresh reset cleared observability/.env. */
+  previousGrafanaPassword?: string;
   healthTimeoutMs?: number;
   healthPollIntervalMs?: number;
 }
@@ -188,7 +190,8 @@ export async function runGrafanaStep(
 
   // REQ-020: Optional customization of syslog port, severity level, protocol, and retention
   let syslogPort = deploymentMode === "local" ? 1514 : 514;
-  let syslogLevel = 6;
+  // 5 = informational on Island Router (6 is debug), so Loki is not flooded with debug noise.
+  let syslogLevel = 5;
   let syslogProtocol: "udp" | "tcp" = "udp";
   let retentionPeriod = "30d";
 
@@ -275,26 +278,43 @@ export async function runGrafanaStep(
   let scaffoldReason: GrafanaStepResult["scaffoldReason"];
 
   if (deploymentMode === "local") {
-    // REQ-018: Non-default Grafana admin password (never hardcoded "changeme")
+    // REQ-018: Non-default Grafana admin password (never hardcoded "changeme").
+    // Grafana only reads the admin password the first time it creates its data volume, so a
+    // re-run keeps the saved password unless the user explicitly asks for a new one.
+    const savedPassword =
+      ctx.previousGrafanaPassword ??
+      readComposeEnvValue(path.join(obsDir, ".env"), "GRAFANA_ADMIN_PASSWORD");
     const passMode = unwrapPrompt(
       prompts,
-      await prompts.select<"generate" | "custom">({
+      await prompts.select<"keep" | "generate" | "custom">({
         message: "Grafana admin password (saved in 0600 observability/.env, never hardcoded)",
-        initialValue: "generate",
+        initialValue: savedPassword ? "keep" : "generate",
         options: [
+          ...(savedPassword
+            ? [
+                {
+                  value: "keep" as const,
+                  label: "Keep the current Grafana admin password (recommended)",
+                },
+              ]
+            : []),
           {
             value: "generate",
-            label: "Auto-generate strong random password (recommended)",
+            label: savedPassword
+              ? "Set a new random password"
+              : "Auto-generate strong random password (recommended)",
           },
           {
             value: "custom",
-            label: "Enter a custom password",
+            label: savedPassword ? "Set a new custom password" : "Enter a custom password",
           },
         ],
       }),
     );
 
-    if (passMode === "generate") {
+    if (passMode === "keep" && savedPassword) {
+      grafanaPassword = savedPassword;
+    } else if (passMode === "generate") {
       grafanaPassword = `isl-${randomHex(12)}`;
     } else {
       grafanaPassword = unwrapPrompt(
@@ -305,6 +325,9 @@ export async function runGrafanaStep(
         }),
       );
     }
+
+    const passwordChanged = savedPassword !== undefined && grafanaPassword !== savedPassword;
+    let passwordApplied = false;
 
     // Generate and atomically write all observability stack files
     const generated = generateObservabilityFiles(templateOpts);
@@ -402,7 +425,17 @@ export async function runGrafanaStep(
           mode = "local-running";
         }
         grafanaUrl = "http://localhost:3000";
+
+        if (passwordChanged && grafanaOk) {
+          passwordApplied = await resetGrafanaAdminPassword(deps, obsDir, grafanaPassword);
+        }
       }
+    }
+
+    if (passwordChanged && !passwordApplied) {
+      prompts.warn(
+        `Grafana keeps its earlier admin password until it is reset. Once Grafana is running, run in ${obsDir}: docker compose exec grafana grafana cli admin reset-admin-password --password-from-stdin  (and paste GRAFANA_ADMIN_PASSWORD from observability/.env).`,
+      );
     }
 
     // Suggest detected LAN IPv4 address for router syslog forwarding (ASM-002 / RSK-003)
@@ -527,4 +560,41 @@ export async function runGrafanaStep(
     healthy,
     scaffoldReason,
   };
+}
+
+/**
+ * Apply a new admin password to a Grafana that already has a data volume. The password
+ * goes over stdin so it never appears in the process list.
+ */
+async function resetGrafanaAdminPassword(
+  deps: InstallerDeps,
+  obsDir: string,
+  password: string,
+): Promise<boolean> {
+  const spin = deps.prompts.spinner();
+  spin.start("Applying the new Grafana admin password...");
+  const res = await deps.exec.exec(
+    "docker",
+    [
+      "compose",
+      "exec",
+      "-T",
+      "grafana",
+      "grafana",
+      "cli",
+      "admin",
+      "reset-admin-password",
+      "--password-from-stdin",
+    ],
+    { cwd: obsDir, timeoutMs: 60_000, input: password },
+  );
+  if (res.exitCode === 0) {
+    spin.stop("Grafana admin password updated", "pass");
+    return true;
+  }
+  const detail = redactSecrets(res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`, [
+    password,
+  ]);
+  spin.stop(`Could not update the Grafana admin password: ${detail}`, "warn");
+  return false;
 }

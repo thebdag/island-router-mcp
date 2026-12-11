@@ -1,0 +1,459 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SecretStore } from "../src/credentialStore.js";
+import { runInstaller } from "../src/installer/index.js";
+import type {
+  ExecAdapter,
+  InstallerDeps,
+  PromptAdapter,
+  RouterAdapter,
+} from "../src/installer/prompts.js";
+import { runGrafanaStep } from "../src/installer/steps/grafana.js";
+import { extractHostKeyFingerprint, runRouterStep } from "../src/installer/steps/router.js";
+import { readComposeEnvValue, upsertEnvFile } from "../src/installer/steps/storage.js";
+import { verifyHostKey } from "../src/islandSsh.js";
+
+const CANCEL = Symbol("cancel");
+const CAPS = { isColor: false, isUnicode: true, columns: 100 };
+const VERSION = {
+  firmware: "4.1",
+  model: "",
+  serialNumber: "",
+  uptime: "",
+  buildDate: "",
+  hostname: "Router",
+  raw: "",
+};
+
+interface Harness {
+  adapter: PromptAdapter;
+  logs: string[];
+  selects: Array<{ initialValue: unknown; values: unknown[]; hints: unknown[] }>;
+  confirms: Array<{ message: string; initialValue: unknown }>;
+}
+
+function scripted(answers: unknown[]): Harness {
+  let idx = 0;
+  const logs: string[] = [];
+  const selects: Harness["selects"] = [];
+  const confirms: Harness["confirms"] = [];
+  const next = <T>(validate?: (v: string) => string | Error | undefined): T => {
+    if (idx >= answers.length) throw new Error(`Scripted prompts exhausted at index ${idx}`);
+    const val = answers[idx++] as T;
+    if (typeof val === "string" && validate) {
+      const err = validate(val);
+      if (err) throw new Error(`Prompt validation rejected '${val}': ${err}`);
+    }
+    return val;
+  };
+  const adapter: PromptAdapter = {
+    text: async (o) => next(o.validate),
+    password: async (o) => next(o.validate),
+    confirm: async (o) => {
+      confirms.push({ message: o.message, initialValue: o.initialValue });
+      return next();
+    },
+    select: async (o) => {
+      selects.push({
+        initialValue: o.initialValue,
+        values: o.options.map((x) => x.value),
+        hints: o.options.map((x) => x.hint),
+      });
+      return next();
+    },
+    multiselect: async () => next(),
+    spinner: () => ({
+      start: () => {},
+      message: () => {},
+      stop: (msg) => logs.push(msg),
+    }),
+    print: (l) => logs.push(l),
+    info: (m) => logs.push(m),
+    success: (m) => logs.push(m),
+    warn: (m) => logs.push(m),
+    error: (m) => logs.push(m),
+    note: (m) => logs.push(m),
+    isCancel: (v): v is symbol => v === CANCEL,
+  };
+  return { adapter, logs, selects, confirms };
+}
+
+function memoryStore() {
+  const data = new Map<string, string>();
+  const store: SecretStore = {
+    label: "Test Keychain",
+    get: async (a) => data.get(a),
+    set: async (a, s) => {
+      data.set(a, s);
+    },
+    delete: async (a) => {
+      data.delete(a);
+    },
+  };
+  return { store, data };
+}
+
+let tempHome: string;
+let origHome: string | undefined;
+
+beforeEach(() => {
+  origHome = process.env["HOME"];
+  tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "island-decisions-test-"));
+  process.env["HOME"] = tempHome;
+});
+
+afterEach(() => {
+  if (origHome === undefined) delete process.env["HOME"];
+  else process.env["HOME"] = origHome;
+  fs.rmSync(tempHome, { recursive: true, force: true });
+});
+
+describe("decision 1: trust an unknown router host key from inside setup", () => {
+  const unknownReason = verifyHostKey(
+    { host: "192.168.2.1", port: 22 },
+    crypto.randomBytes(51),
+    { knownHostsPaths: [], insecureOptIn: false },
+  ).reason!;
+  const fingerprint = extractHostKeyFingerprint(unknownReason)!;
+  const ROUTER_ANSWERS = ["island-edge-1", "192.168.2.1", "22", "admin", "password", "Pass!1", "Primary"];
+
+  function deps(h: Harness, router: RouterAdapter): InstallerDeps {
+    return {
+      prompts: h.adapter,
+      router,
+      secrets: undefined,
+      now: () => new Date("2026-12-10T00:00:00Z"),
+      sleep: vi.fn(async () => {}),
+      serverEntrypoint: "/opt/island-router-mcp/build/server.js",
+    } as unknown as InstallerDeps;
+  }
+
+  it("reads the fingerprint out of the host-key error", () => {
+    expect(fingerprint).toMatch(/^SHA256:[A-Za-z0-9+/]+=*$/);
+    expect(extractHostKeyFingerprint("All configured authentication methods failed")).toBeUndefined();
+  });
+
+  it("pins the fingerprint only after an explicit yes, then retries with it", async () => {
+    const h = scripted([...ROUTER_ANSWERS, "trust", true]);
+    const router: RouterAdapter = {
+      testConnection: vi
+        .fn()
+        .mockRejectedValueOnce(new Error(unknownReason))
+        .mockResolvedValueOnce(VERSION),
+      configureSyslog: vi.fn(),
+    };
+
+    const res = await runRouterStep(deps(h, router));
+
+    const menu = h.selects.at(-1)!;
+    expect(menu.values[0]).toBe("trust");
+    expect(menu.hints[0]).toBe(fingerprint);
+    expect(menu.initialValue).toBe("retry"); // trusting is never the default
+    expect(h.confirms.at(-1)?.initialValue).toBe(false);
+    expect(h.confirms.at(-1)?.message).toContain(fingerprint);
+    expect(vi.mocked(router.testConnection).mock.calls[1]![0].hostKeyFingerprint).toBe(fingerprint);
+    expect(res.verified).toBe(true);
+    expect(res.device.hostKeyFingerprint).toBe(fingerprint);
+  });
+
+  it("goes back to the menu when the user says no, and pins nothing", async () => {
+    const h = scripted([...ROUTER_ANSWERS, "trust", false, "save_unverified"]);
+    const router: RouterAdapter = {
+      testConnection: vi.fn().mockRejectedValue(new Error(unknownReason)),
+      configureSyslog: vi.fn(),
+    };
+
+    const res = await runRouterStep(deps(h, router));
+
+    expect(h.selects.filter((s) => s.values.includes("trust"))).toHaveLength(2);
+    expect(res.verified).toBe(false);
+    expect(res.device.hostKeyFingerprint).toBeUndefined();
+    expect(router.testConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not offer trust for other failures", async () => {
+    const h = scripted([...ROUTER_ANSWERS, "save_unverified"]);
+    const router: RouterAdapter = {
+      testConnection: vi.fn().mockRejectedValue(new Error("connect ECONNREFUSED 192.168.2.1:22")),
+      configureSyslog: vi.fn(),
+    };
+    await runRouterStep(deps(h, router));
+    expect(h.selects.at(-1)!.values).not.toContain("trust");
+  });
+});
+
+describe("decisions 3 and 4: rename replaces, Fresh reset confirms and defers", () => {
+  const router: RouterAdapter = {
+    testConnection: vi.fn().mockResolvedValue(VERSION),
+    configureSyslog: vi.fn(),
+  };
+
+  async function firstRun(configRoot: string, store: SecretStore, id = "admin") {
+    const h = scripted([id, "192.168.2.1", "22", "admin", "password", "First!1", "Primary", [], false, false]);
+    const res = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot,
+      deps: {
+        prompts: h.adapter,
+        router,
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
+        homeDir: tempHome,
+        caps: CAPS,
+        secrets: store,
+        serverEntrypoint: "/opt/island-router-mcp/build/server.js",
+      },
+    });
+    expect(res.exitCode).toBe(0);
+  }
+
+  it("renaming the router in Update router credentials replaces the old entry and its password", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const { store, data } = memoryStore();
+    await firstRun(configRoot, store, "admin");
+    expect(data.get("router:admin")).toBe("First!1");
+
+    const h = scripted([
+      "update_router",
+      "island-edge-1",
+      "192.168.2.1",
+      "22",
+      "admin",
+      "password",
+      "Second!2",
+      "Primary",
+    ]);
+    const res = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot,
+      deps: { prompts: h.adapter, router, homeDir: tempHome, caps: CAPS, secrets: store },
+    });
+
+    expect(res.exitCode).toBe(0);
+    const ids = (
+      JSON.parse(fs.readFileSync(path.join(configRoot, "devices.json"), "utf8")) as Array<{ id: string }>
+    ).map((d) => d.id);
+    expect(ids).toEqual(["island-edge-1"]);
+    expect(data.has("router:admin")).toBe(false);
+    expect(data.get("router:island-edge-1")).toBe("Second!2");
+    expect(h.logs.join("\n")).toContain("Renamed router 'admin' to 'island-edge-1'");
+  });
+
+  it("declining the Fresh reset confirmation returns to the menu and deletes nothing", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const { store, data } = memoryStore();
+    await firstRun(configRoot, store);
+
+    const h = scripted(["fresh_reset", false, "rewire_clients", [], false]);
+    const res = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot,
+      deps: {
+        prompts: h.adapter,
+        router,
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
+        homeDir: tempHome,
+        caps: CAPS,
+        secrets: store,
+        serverEntrypoint: "/opt/island-router-mcp/build/server.js",
+      },
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(h.confirms[0]?.initialValue).toBe(false);
+    expect(h.confirms[0]?.message).toContain("Nothing is deleted until the new router settings are saved");
+    expect(fs.existsSync(path.join(configRoot, "devices.json"))).toBe(true);
+    expect(data.get("router:admin")).toBe("First!1");
+  });
+
+  it("a confirmed Fresh reset stops the Grafana containers and carries the Grafana password over", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const { store, data } = memoryStore();
+    await firstRun(configRoot, store);
+    const obsDir = path.join(configRoot, "observability");
+    fs.mkdirSync(obsDir, { recursive: true });
+    fs.writeFileSync(path.join(obsDir, "docker-compose.yml"), "services: {}\n");
+    upsertEnvFile(path.join(obsDir, ".env"), { GRAFANA_ADMIN_PASSWORD: "old's-pass\"1$x" }, "linux", "compose");
+
+    const calls: Array<{ args: string[]; cwd?: string; input?: string }> = [];
+    const exec: ExecAdapter = {
+      exec: vi.fn(async (_cmd: string, args: string[], opts?: { cwd?: string; input?: string }) => {
+        calls.push({ args, cwd: opts?.cwd, input: opts?.input });
+        return { stdout: "ok", stderr: "", exitCode: 0 };
+      }),
+    };
+    const h = scripted([
+      "fresh_reset",
+      true,
+      // router step
+      "admin",
+      "192.168.2.1",
+      "22",
+      "admin",
+      "password",
+      "",
+      "Primary",
+      // ai hosts, hooks
+      [],
+      false,
+      // grafana: opt-in, local, no ETL, no topics, no advanced, keep password, LAN IP, push syslog
+      true,
+      "local",
+      false,
+      "",
+      false,
+      "keep",
+      "192.168.2.50",
+      false,
+    ]);
+
+    const res = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot,
+      healthTimeoutMs: 50,
+      healthPollIntervalMs: 10,
+      deps: {
+        prompts: h.adapter,
+        router,
+        exec,
+        fetch: vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => "ok" }),
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
+        homeDir: tempHome,
+        caps: CAPS,
+        secrets: store,
+        detectLanIpv4: () => "192.168.2.50",
+        serverEntrypoint: "/opt/island-router-mcp/build/server.js",
+      },
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(calls[0]).toMatchObject({ args: ["compose", "down"], cwd: obsDir });
+    // "Keep" was the default and the old password survives the reset, so no reset command runs
+    const passwordMenu = h.selects.find((s) => s.values.includes("keep"));
+    expect(passwordMenu?.initialValue).toBe("keep");
+    expect(readComposeEnvValue(path.join(obsDir, ".env"), "GRAFANA_ADMIN_PASSWORD")).toBe(`old's-pass"1$x`);
+    expect(calls.some((c) => c.args.includes("reset-admin-password"))).toBe(false);
+    // The blank password kept the saved router password through the reset
+    expect(data.get("router:admin")).toBe("First!1");
+    expect(h.logs.join("\n")).toContain("Grafana containers stopped");
+  });
+});
+
+describe("decision 5: Grafana password on re-run", () => {
+  function grafanaDeps(h: Harness, exec: ExecAdapter): InstallerDeps {
+    return {
+      prompts: h.adapter,
+      exec,
+      fetch: vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => "ok" }),
+      router: { testConnection: vi.fn(), configureSyslog: vi.fn() },
+      platform: "linux",
+      randomHex: () => "abcdefabcdefabcdefabcdef",
+      detectLanIpv4: () => "192.168.2.50",
+      sleep: async () => {},
+      serverEntrypoint: "/opt/island-router-mcp/build/server.js",
+    } as unknown as InstallerDeps;
+  }
+
+  it("sets a new password inside the running Grafana over stdin when the user asks for one", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const obsDir = path.join(configRoot, "observability");
+    fs.mkdirSync(obsDir, { recursive: true });
+    upsertEnvFile(path.join(obsDir, ".env"), { GRAFANA_ADMIN_PASSWORD: "isl-oldoldold" }, "linux", "compose");
+
+    const calls: Array<{ args: string[]; input?: string }> = [];
+    const exec: ExecAdapter = {
+      exec: vi.fn(async (_c: string, args: string[], opts?: { input?: string }) => {
+        calls.push({ args, input: opts?.input });
+        return { stdout: "", stderr: "", exitCode: 0 };
+      }),
+    };
+    const h = scripted([true, "local", false, "", false, "generate", "192.168.2.50"]);
+
+    const res = await runGrafanaStep(grafanaDeps(h, exec), {
+      configRoot,
+      envPath: path.join(configRoot, ".env"),
+      routerVerified: false,
+      healthTimeoutMs: 50,
+      healthPollIntervalMs: 10,
+    });
+
+    expect(res.grafanaPassword).toBe("isl-abcdefabcdefabcdefabcdef");
+    const reset = calls.find((c) => c.args.includes("reset-admin-password"));
+    expect(reset?.args).toEqual([
+      "compose",
+      "exec",
+      "-T",
+      "grafana",
+      "grafana",
+      "cli",
+      "admin",
+      "reset-admin-password",
+      "--password-from-stdin",
+    ]);
+    expect(reset?.input).toBe("isl-abcdefabcdefabcdefabcdef");
+    expect(h.logs.join("\n")).toContain("Grafana admin password updated");
+  });
+
+  it("warns how to apply a new password when Grafana could not be updated", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const obsDir = path.join(configRoot, "observability");
+    fs.mkdirSync(obsDir, { recursive: true });
+    upsertEnvFile(path.join(obsDir, ".env"), { GRAFANA_ADMIN_PASSWORD: "isl-oldoldold" }, "linux", "compose");
+    // Docker is not available, so the stack is only scaffolded
+    const exec: ExecAdapter = {
+      exec: vi.fn(async () => ({ stdout: "", stderr: "Cannot connect to the Docker daemon", exitCode: 1 })),
+    };
+    const h = scripted([true, "local", false, "", false, "generate", "192.168.2.50"]);
+
+    await runGrafanaStep(grafanaDeps(h, exec), {
+      configRoot,
+      envPath: path.join(configRoot, ".env"),
+      routerVerified: false,
+    });
+
+    expect(h.logs.join("\n")).toContain("Grafana keeps its earlier admin password until it is reset");
+    expect(h.logs.join("\n")).not.toContain("isl-abcdef");
+  });
+
+  it("first-time setup offers no keep option", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const exec: ExecAdapter = { exec: vi.fn(async () => ({ stdout: "", stderr: "", exitCode: 1 })) };
+    const h = scripted([true, "local", false, "", false, "generate", "192.168.2.50"]);
+    await runGrafanaStep(grafanaDeps(h, exec), {
+      configRoot,
+      envPath: path.join(configRoot, ".env"),
+      routerVerified: false,
+    });
+    const menu = h.selects.find((s) => s.values.includes("generate"));
+    expect(menu?.values).not.toContain("keep");
+    expect(menu?.initialValue).toBe("generate");
+  });
+});
+
+describe("decision 6: default syslog level", () => {
+  it("defaults to 5 (informational) instead of 6 (debug)", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    // opt-in, existing receiver, no ETL, no topics, no advanced, receiver IP, Grafana URL
+    const h = scripted([true, "existing", false, "", false, "192.168.2.50", ""]);
+    const res = await runGrafanaStep(
+      {
+        prompts: h.adapter,
+        exec: { exec: vi.fn() },
+        fetch: vi.fn(),
+        router: { testConnection: vi.fn(), configureSyslog: vi.fn() },
+        platform: "linux",
+        detectLanIpv4: () => "192.168.2.50",
+        serverEntrypoint: "/opt/island-router-mcp/build/server.js",
+      } as unknown as InstallerDeps,
+      { configRoot, envPath: path.join(configRoot, ".env"), routerVerified: false },
+    );
+    expect(res.syslogTarget).toContain("level 5");
+    expect(h.confirms.some((c) => c.message.includes("5 = "))).toBe(true);
+  });
+});

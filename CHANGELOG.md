@@ -28,6 +28,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 - Prompt text matches behaviour: the password hint mentions the OS keychain, and the syslog level prompt uses the router's own level names.
 - Unknown installer options (for example `npx island-router-mcp --bogus`) now exit with code 2 and a message instead of starting the wizard.
 
+### Changed
+- When the router's SSH host key is unknown, the installer offers "Trust this router's key and save it". It shows the fingerprint, asks for a separate yes (default No), then pins it as `hostKeyFingerprint` in `devices.json`.
+- Renaming the router in "Update router credentials" replaces the old `devices.json` entry and deletes its saved keychain password, instead of keeping both.
+- Fresh reset now asks for confirmation and lists what it deletes. Nothing is deleted until the new router settings are saved, so cancelling earlier leaves the old setup intact. It also runs `docker compose down` (data volumes kept) before removing `observability/`.
+- Re-running the Grafana step keeps the saved admin password by default, because Grafana only applies a new one when it first creates its data. Choosing a new password now applies it inside the running Grafana (`grafana cli admin reset-admin-password --password-from-stdin`), or explains how when Grafana is not running. Fresh reset carries the old password over for the kept data.
+- The default router syslog level is now 5 (informational) instead of 6, which on Island Router means debug.
+
 ---
 
 ## [0.7.0] — 2026-12-10
