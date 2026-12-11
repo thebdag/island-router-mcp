@@ -365,9 +365,11 @@ export async function runInstaller(
       routerFirmware = routerResult.versionInfo?.firmware || undefined;
       routerHostname = routerResult.versionInfo?.hostname || undefined;
 
-      // REQ-011: Persist devices.json (zero password fields) and 0600 .env
-      let keychainLabel: string | undefined;
+      // REQ-011: Persist devices.json (zero password fields) and 0600 .env.
+      // Record each write as soon as it lands: a Ctrl+C during the next await
+      // must still list it in the cancel note.
       upsertDeviceInventory(devicesPath, routerResult.device, platform);
+      recordChange(`Saved router settings to ${devicesPath}`);
       const envUpdates: Record<string, string | null | undefined> = {
         ISLAND_DEVICE_INVENTORY: devicesPath,
         ISLAND_DEVICE_ID: routerResult.device.id,
@@ -385,7 +387,7 @@ export async function runInstaller(
         passwordStore =
           saved.result.location === "keychain" ? saved.result.label : "0600 .env file";
         if (saved.result.location === "keychain") {
-          keychainLabel = saved.result.label;
+          recordChange(`Saved the router password to the ${saved.result.label}`);
           prompts.success(`Saved router password to the ${saved.result.label}`);
           if (deps.env["ROUTER_PASS"]) {
             prompts.warn(
@@ -402,11 +404,8 @@ export async function runInstaller(
         await forgetRouterPasswords(deps.secrets, [routerResult.device.id]);
       }
       upsertEnvFile(envPath, envUpdates, platform);
+      recordChange(`Saved router settings to ${envPath}`);
       prompts.success(`Saved router settings to ${devicesPath} and ${envPath}`);
-      recordChange(`Saved router settings to ${devicesPath} and ${envPath}`);
-      if (keychainLabel) {
-        recordChange(`Saved the router password to the ${keychainLabel}`);
-      }
       if (!isDefaultRoot) {
         prompts.warn(
           `island-axi reads ~/.island-router unless told otherwise. Before using it in a terminal, run: export ISLAND_DEVICE_INVENTORY='${devicesPath}'  (PowerShell: $env:ISLAND_DEVICE_INVENTORY='${devicesPath}'). AI hosts set up here already use this path.`,
@@ -424,12 +423,7 @@ export async function runInstaller(
     if (runClients) {
       currentStep += 1;
       prompts.print(renderStepHeader(currentStep, totalSteps, "AI Host MCP Configuration", caps));
-      aiClients = await runAiClientsStep(deps, devicesPath);
-      for (const client of aiClients) {
-        if (client.status === "configured") {
-          recordChange(`Registered island-router-mcp in ${client.name}`);
-        }
-      }
+      aiClients = await runAiClientsStep(deps, devicesPath, recordChange);
     }
 
     let axiHooks: AxiHooksStepResult | undefined;

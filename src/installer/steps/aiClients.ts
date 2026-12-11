@@ -332,6 +332,8 @@ export function patchAiHostConfig(
 export async function runAiClientsStep(
   deps: InstallerDeps,
   devicesPath: string,
+  /** Called as soon as each host is registered, so a cancel mid-step still lists it. */
+  onChange?: (what: string) => void,
 ): Promise<AiClientPatchResult[]> {
   const { prompts, homeDir, platform, env, now, serverEntrypoint, exec } = deps;
 
@@ -393,6 +395,9 @@ export async function runAiClientsStep(
       }
     }
     results.push(res);
+    if (res.status === "configured") {
+      onChange?.(`Registered island-router-mcp in ${res.name}`);
+    }
 
     if (res.status === "configured" && host.schema === "claudeCli") {
       prompts.success(`Configured ${res.name} (user scope, via \`claude mcp add-json\`)`);

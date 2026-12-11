@@ -17,7 +17,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 - After "Update router credentials", the router you just set up becomes the default in `devices.json`, and a pinned host key fingerprint is kept when the address and port are unchanged. The installer tells you when an older entry is still in the file.
 - A custom config directory must be inside your home folder. When you pick one, the installer prints the `ISLAND_DEVICE_INVENTORY` command for terminal use, and `island-axi` now also reads the `.env` next to that inventory.
 - Commands the installer prints (`status`, `neighbors`, `set-syslog`, "test later") use the `npx -y -p island-router-mcp island-axi ...` form when you ran the installer through `npx`.
-- The cancel message lists what was already changed (including Docker Compose and router writes) and also shows on Ctrl+C during a spinner, instead of claiming nothing changed.
+- The cancel message lists what was already changed (including Docker Compose and router writes) and also shows on Ctrl+C during a spinner, instead of claiming nothing changed. Each file, keychain entry and AI host is listed as soon as it is written, so a Ctrl+C partway through a step still reports it.
 - SSH failures are told apart: untrusted host key (with the exact `ssh` / `ssh-keyscan` steps), changed host key, missing key file, passphrase-protected key, unreadable key, rejected key or password, and unreachable router.
 - After a failed login the installer waits out the router's 60-second login cooldown before retrying, and defaults the menu to "Re-enter".
 - A write error in one AI host (for example a file where a folder should be) no longer aborts the installer; that host gets a copy-ready manual snippet and the others continue.

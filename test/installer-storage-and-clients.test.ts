@@ -229,6 +229,7 @@ describe("installer storage, confinement, and AI client patching", () => {
       warn: () => {},
       note: (msg: string, title?: string) => notes.push({ msg, title }),
     } as unknown as PromptAdapter;
+    const changes: string[] = [];
 
     const results = await runAiClientsStep(
       {
@@ -241,13 +242,17 @@ describe("installer storage, confinement, and AI client patching", () => {
         serverEntrypoint: "/opt/island-router-mcp/build/server.js",
       } as unknown as InstallerDeps,
       path.join(tempHome, ".island-router", "devices.json"),
+      (what) => changes.push(what),
     );
 
     const cursor = results.find((r) => r.id === "cursor");
     expect(cursor?.status).toBe("manual");
     expect(cursor?.error).toBeTruthy();
     expect(cursor?.manualSnippet).toContain("island-router-mcp");
-    expect(results.find((r) => r.id === "antigravity")?.status).toBe("configured");
+    const antigravity = results.find((r) => r.id === "antigravity");
+    expect(antigravity?.status).toBe("configured");
+    // Each registered host is reported as it lands, so a cancel mid-step still lists it.
+    expect(changes).toEqual([`Registered island-router-mcp in ${antigravity?.name}`]);
     expect(notes[0]?.title).toBe(`Add this to ${cursor?.configPath} by hand`);
   });
 
