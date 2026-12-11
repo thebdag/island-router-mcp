@@ -36,8 +36,6 @@ export interface GrafanaStepContext {
    * router). `external` is true for actions that keep running or live on another machine.
    */
   onChange?: (what: string, external?: boolean) => void;
-  /** Grafana admin password saved before a Fresh reset cleared observability/.env. */
-  previousGrafanaPassword?: string;
   healthTimeoutMs?: number;
   healthPollIntervalMs?: number;
 }
@@ -76,6 +74,13 @@ export function validateRetentionInput(value: string): string | undefined {
   }
   return undefined;
 }
+
+/**
+ * Set in observability/.env while the saved Grafana admin password has not been applied to
+ * Grafana yet (a reset failed or was postponed). Grafana still expects the password before it,
+ * so later runs keep retrying the reset until it succeeds.
+ */
+export const GRAFANA_PASSWORD_PENDING_KEY = "ISLAND_GRAFANA_PASSWORD_PENDING";
 
 export function validateGrafanaPasswordInput(value: string): string | undefined {
   if (value.length < 8) {
@@ -281,9 +286,11 @@ export async function runGrafanaStep(
     // REQ-018: Non-default Grafana admin password (never hardcoded "changeme").
     // Grafana only reads the admin password the first time it creates its data volume, so a
     // re-run keeps the saved password unless the user explicitly asks for a new one.
-    const savedPassword =
-      ctx.previousGrafanaPassword ??
-      readComposeEnvValue(path.join(obsDir, ".env"), "GRAFANA_ADMIN_PASSWORD");
+    const savedEnvPath = path.join(obsDir, ".env");
+    const savedPassword = readComposeEnvValue(savedEnvPath, "GRAFANA_ADMIN_PASSWORD");
+    const savedPending =
+      savedPassword !== undefined &&
+      readComposeEnvValue(savedEnvPath, GRAFANA_PASSWORD_PENDING_KEY) === "1";
     const passMode = unwrapPrompt(
       prompts,
       await prompts.select<"keep" | "generate" | "custom">({
@@ -294,7 +301,9 @@ export async function runGrafanaStep(
             ? [
                 {
                   value: "keep" as const,
-                  label: "Keep the current Grafana admin password (recommended)",
+                  label: savedPending
+                    ? "Keep the saved Grafana admin password and apply it now (recommended)"
+                    : "Keep the current Grafana admin password (recommended)",
                 },
               ]
             : []),
@@ -326,7 +335,9 @@ export async function runGrafanaStep(
       );
     }
 
-    const passwordChanged = savedPassword !== undefined && grafanaPassword !== savedPassword;
+    // A pending password still needs the reset even when the user keeps it.
+    const passwordChanged =
+      savedPassword !== undefined && (savedPending || grafanaPassword !== savedPassword);
     let passwordApplied = false;
 
     // Generate and atomically write all observability stack files
@@ -340,6 +351,8 @@ export async function runGrafanaStep(
       {
         GRAFANA_ADMIN_PASSWORD: grafanaPassword,
         GF_SECURITY_ADMIN_PASSWORD: grafanaPassword,
+        // Stays set until Grafana accepts the new password, so the next run retries.
+        [GRAFANA_PASSWORD_PENDING_KEY]: passwordChanged ? "1" : null,
       },
       platform,
       "compose",
@@ -428,13 +441,16 @@ export async function runGrafanaStep(
 
         if (passwordChanged && grafanaOk) {
           passwordApplied = await resetGrafanaAdminPassword(deps, obsDir, grafanaPassword);
+          if (passwordApplied) {
+            upsertEnvFile(obsEnvPath, { [GRAFANA_PASSWORD_PENDING_KEY]: null }, platform, "compose");
+          }
         }
       }
     }
 
     if (passwordChanged && !passwordApplied) {
       prompts.warn(
-        `Grafana keeps its earlier admin password until it is reset. Once Grafana is running, run in ${obsDir}: docker compose exec grafana grafana cli admin reset-admin-password --password-from-stdin  (and paste GRAFANA_ADMIN_PASSWORD from observability/.env).`,
+        `Grafana keeps its earlier admin password until it is reset. Once Grafana is running, run in ${obsDir}: docker compose exec grafana grafana cli admin reset-admin-password --password-from-stdin  (and paste GRAFANA_ADMIN_PASSWORD from observability/.env). The next installer run also tries again.`,
       );
     }
 
