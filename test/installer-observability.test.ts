@@ -42,6 +42,11 @@ describe("observability templates (REQ-018, REQ-020, REQ-021, REQ-022)", () => {
     expect(files["docker-compose.yml"]).not.toContain("../.env");
     expect(files["docker-compose.yml"]).not.toContain("changeme");
     expect(files["loki-config.yaml"]).toContain("retention_period: 30d");
+    // Loki 3.x exits at startup ("compactor.delete-request-store should be configured when
+    // retention is enabled") unless retention has a delete-request store.
+    expect(files["loki-config.yaml"]).toMatch(
+      /compactor:\n(?: {2}.*\n)*? {2}retention_enabled: true\n(?: {2}.*\n)*? {2}delete_request_store: filesystem\n/,
+    );
     expect(files["promtail-config.yaml"]).toContain("listen_address: 0.0.0.0:1514");
     expect(files["promtail-config.yaml"]).not.toContain("island-traffic");
 

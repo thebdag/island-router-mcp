@@ -135,6 +135,8 @@ limits_config:
 compactor:
   working_directory: /loki/compactor
   retention_enabled: true
+  # Loki 3.x refuses to start with retention on unless deletes have a store.
+  delete_request_store: filesystem
 `;
 }
 
