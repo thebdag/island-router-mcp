@@ -11,7 +11,7 @@ import type {
   PromptAdapter,
   RouterAdapter,
 } from "../src/installer/prompts.js";
-import { runGrafanaStep } from "../src/installer/steps/grafana.js";
+import { GRAFANA_PASSWORD_PENDING_KEY, runGrafanaStep } from "../src/installer/steps/grafana.js";
 import { extractHostKeyFingerprint, runRouterStep } from "../src/installer/steps/router.js";
 import { readComposeEnvValue, upsertEnvFile } from "../src/installer/steps/storage.js";
 import { verifyHostKey } from "../src/islandSsh.js";
@@ -345,6 +345,42 @@ describe("decisions 3 and 4: rename replaces, Fresh reset confirms and defers", 
   });
 });
 
+describe("Fresh reset keeps the Grafana password on disk", () => {
+  it("saves it again right after clearing, so cancelling before the Grafana step cannot lose it", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const { store } = memoryStore();
+    const router: RouterAdapter = {
+      testConnection: vi.fn().mockResolvedValue(VERSION),
+      configureSyslog: vi.fn(),
+    };
+    const deps = { router, homeDir: tempHome, caps: CAPS, secrets: store };
+    const first = scripted(["admin", "192.168.2.1", "22", "admin", "password", "First!1", "Primary", CANCEL]);
+    await runInstaller({ argv: [], isTty: true, configRoot, deps: { ...deps, prompts: first.adapter } });
+    // An earlier run saved a new Grafana password that Grafana has not accepted yet.
+    const obsEnv = path.join(configRoot, "observability", ".env");
+    fs.mkdirSync(path.dirname(obsEnv), { recursive: true });
+    upsertEnvFile(
+      obsEnv,
+      { GRAFANA_ADMIN_PASSWORD: "isl-oldoldold", [GRAFANA_PASSWORD_PENDING_KEY]: "1" },
+      "linux",
+      "compose",
+    );
+
+    // Fresh reset (confirmed), new router settings, then cancel at the AI hosts step.
+    const h = scripted(["fresh_reset", true, "admin", "192.168.2.1", "22", "admin", "password", "", "Primary", CANCEL]);
+    const res = await runInstaller({ argv: [], isTty: true, configRoot, deps: { ...deps, prompts: h.adapter } });
+
+    expect(res.exitCode).toBe(130);
+    expect(readComposeEnvValue(obsEnv, "GRAFANA_ADMIN_PASSWORD")).toBe("isl-oldoldold");
+    expect(readComposeEnvValue(obsEnv, "GF_SECURITY_ADMIN_PASSWORD")).toBe("isl-oldoldold");
+    expect(readComposeEnvValue(obsEnv, GRAFANA_PASSWORD_PENDING_KEY)).toBe("1");
+    if (process.platform !== "win32") {
+      expect(fs.statSync(obsEnv).mode & 0o777).toBe(0o600);
+    }
+    expect(h.logs[h.logs.length - 1]!.replace(/\s+/g, " ")).toContain("Kept the Grafana admin password");
+  });
+});
+
 describe("decision 5: Grafana password on re-run", () => {
   function grafanaDeps(h: Harness, exec: ExecAdapter): InstallerDeps {
     return {
@@ -433,6 +469,46 @@ describe("decision 5: Grafana password on re-run", () => {
     const menu = h.selects.find((s) => s.values.includes("generate"));
     expect(menu?.values).not.toContain("keep");
     expect(menu?.initialValue).toBe("generate");
+  });
+
+  it("keeps retrying a new password until Grafana accepts it, even when the user picks Keep", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const obsEnv = path.join(configRoot, "observability", ".env");
+    fs.mkdirSync(path.dirname(obsEnv), { recursive: true });
+    upsertEnvFile(obsEnv, { GRAFANA_ADMIN_PASSWORD: "isl-oldoldold" }, "linux", "compose");
+    const ctx = {
+      configRoot,
+      envPath: path.join(configRoot, ".env"),
+      routerVerified: false,
+      healthTimeoutMs: 50,
+      healthPollIntervalMs: 10,
+    };
+    const resets: string[] = [];
+    let dockerUp = false;
+    const exec: ExecAdapter = {
+      exec: vi.fn(async (_c: string, args: string[], opts?: { input?: string }) => {
+        if (args.includes("reset-admin-password")) resets.push(opts?.input ?? "");
+        return dockerUp
+          ? { stdout: "", stderr: "", exitCode: 0 }
+          : { stdout: "", stderr: "Cannot connect to the Docker daemon", exitCode: 1 };
+      }),
+    };
+    const answers = (pass: string) => [true, "local", false, "", false, pass, "192.168.2.50"];
+
+    // Run 1: Docker is down, so the new password is saved but not applied yet.
+    await runGrafanaStep(grafanaDeps(scripted(answers("generate")), exec), ctx);
+    expect(readComposeEnvValue(obsEnv, GRAFANA_PASSWORD_PENDING_KEY)).toBe("1");
+    expect(resets).toEqual([]);
+
+    // Run 2: keeping the saved password still applies it, then clears the marker.
+    dockerUp = true;
+    await runGrafanaStep(grafanaDeps(scripted(answers("keep")), exec), ctx);
+    expect(resets).toEqual(["isl-abcdefabcdefabcdefabcdef"]);
+    expect(readComposeEnvValue(obsEnv, GRAFANA_PASSWORD_PENDING_KEY)).toBeUndefined();
+
+    // Run 3: once Grafana has it, Keep changes nothing.
+    await runGrafanaStep(grafanaDeps(scripted(answers("keep")), exec), ctx);
+    expect(resets).toHaveLength(1);
   });
 });
 

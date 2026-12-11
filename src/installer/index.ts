@@ -33,7 +33,11 @@ import {
   readEnvFile,
   storeRouterPassword,
 } from "./steps/credentials.js";
-import { runGrafanaStep, type GrafanaStepResult } from "./steps/grafana.js";
+import {
+  GRAFANA_PASSWORD_PENDING_KEY,
+  runGrafanaStep,
+  type GrafanaStepResult,
+} from "./steps/grafana.js";
 import { redactSecrets, runRouterStep } from "./steps/router.js";
 import {
   detectExistingConfig,
@@ -90,18 +94,18 @@ function recordChange(what: string, external = false): void {
 /**
  * Clear the previous install for a Fresh reset. Runs only once the new router settings are
  * ready to save, so cancelling earlier in the wizard leaves everything as it was.
- * Returns the old Grafana admin password: the kept Grafana data volume still expects it.
+ * The Grafana admin password is written back right away: the kept Grafana data volume still
+ * expects it, whatever happens in the rest of this run.
  */
 async function runFreshReset(
   deps: InstallerDeps,
   existing: ExistingConfigState,
   configRoot: string,
-): Promise<string | undefined> {
+): Promise<void> {
   const { prompts, platform } = deps;
-  const previousGrafanaPassword = readComposeEnvValue(
-    path.join(existing.observabilityDir, ".env"),
-    "GRAFANA_ADMIN_PASSWORD",
-  );
+  const obsEnvPath = path.join(existing.observabilityDir, ".env");
+  const previousGrafanaPassword = readComposeEnvValue(obsEnvPath, "GRAFANA_ADMIN_PASSWORD");
+  const previousGrafanaPending = readComposeEnvValue(obsEnvPath, GRAFANA_PASSWORD_PENDING_KEY);
 
   if (fs.existsSync(path.join(existing.observabilityDir, "docker-compose.yml"))) {
     const spin = prompts.spinner();
@@ -130,7 +134,20 @@ async function runFreshReset(
   recordChange(
     `Cleared devices.json, .env and observability/ in ${configRoot} and removed any saved router passwords`,
   );
-  return previousGrafanaPassword;
+  if (previousGrafanaPassword !== undefined) {
+    fs.mkdirSync(existing.observabilityDir, { recursive: true });
+    upsertEnvFile(
+      obsEnvPath,
+      {
+        GRAFANA_ADMIN_PASSWORD: previousGrafanaPassword,
+        GF_SECURITY_ADMIN_PASSWORD: previousGrafanaPassword,
+        [GRAFANA_PASSWORD_PENDING_KEY]: previousGrafanaPending,
+      },
+      platform,
+      "compose",
+    );
+    recordChange(`Kept the Grafana admin password in ${obsEnvPath} (the kept Grafana data still uses it)`);
+  }
 }
 
 /** Plain-language note about what a cancelled run did and did not change. */
@@ -335,7 +352,7 @@ export async function runInstaller(
       const confirmed = unwrapPrompt(
         prompts,
         await prompts.confirm({
-          message: `Fresh reset deletes devices.json, .env and observability/ in ${configRoot}, stops the Grafana containers (their stored logs and dashboards are kept), and removes saved router passwords from the keychain. Nothing is deleted until the new router settings are saved. Continue?`,
+          message: `Fresh reset deletes devices.json, .env and observability/ in ${configRoot}, stops the Grafana containers (their stored logs, dashboards and admin password are kept), and removes saved router passwords from the keychain. Nothing is deleted until the new router settings are saved. Continue?`,
           initialValue: false,
         }),
       );
@@ -397,7 +414,6 @@ export async function runInstaller(
     let routerFirmware: string | undefined;
     let routerHostname: string | undefined;
     let passwordStore: string | undefined;
-    let previousGrafanaPassword: string | undefined;
 
     if (runRouter) {
       currentStep += 1;
@@ -416,7 +432,7 @@ export async function runInstaller(
       routerHostname = routerResult.versionInfo?.hostname || undefined;
 
       if (mode === "fresh_reset") {
-        previousGrafanaPassword = await runFreshReset(deps, existing, configRoot);
+        await runFreshReset(deps, existing, configRoot);
       }
 
       // REQ-011: Persist devices.json (zero password fields) and 0600 .env.
@@ -513,7 +529,6 @@ export async function runInstaller(
         routerPassword,
         routerVerified,
         routerHostname,
-        previousGrafanaPassword,
         onChange: recordChange,
         healthTimeoutMs: options.healthTimeoutMs,
         healthPollIntervalMs: options.healthPollIntervalMs,
