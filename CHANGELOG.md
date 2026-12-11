@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+---
+
+## [0.7.0] — 2026-12-10
+
 ### Security
 - Bumped transitive `express-rate-limit` from 8.7.1 to 8.7.5 to clear GHSA-cppf-2hm6-mrvm and CVE-2026-126204.
 - Bumped transitive `qs` from 6.16.1 to 6.16.2 to clear CVE-2026-110910.
@@ -26,6 +30,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 - When the router rejects an SSH key, the installer explains that the router probably lacks the public key and steers the retry toward password login.
 - The router name prompt now says it is your own label, not a serial number.
 - The summary card shows where the password was saved.
+- Bumped runtime dependency `dotenv` from 17.4.0 to 18.0.10 and dev dependency `typescript` from 5.9.3 to 7.0.2.
 
 ---
 
