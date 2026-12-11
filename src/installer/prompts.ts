@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import os from "node:os";
 import { promisify } from "node:util";
-import { installSessionStartHooks } from "axi-sdk-js";
+import { installSessionStartHooks, sessionStartHookStatus } from "axi-sdk-js";
 import { configSyslog } from "../core/configure.js";
 import type { SecretStore } from "../credentialStore.js";
 import { withSession } from "../core/session.js";
@@ -107,7 +107,13 @@ export interface ExecAdapter {
   exec(
     command: string,
     args: string[],
-    opts?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv },
+    opts?: {
+      cwd?: string;
+      timeoutMs?: number;
+      env?: NodeJS.ProcessEnv;
+      /** Written to the child's stdin, so secrets never appear in the process list. */
+      input?: string;
+    },
   ): Promise<ExecResult>;
 }
 
@@ -138,8 +144,16 @@ export interface RouterAdapter {
   ): Promise<Awaited<ReturnType<typeof configSyslog>>>;
 }
 
+export interface AxiHooksInstallResult {
+  claude: boolean;
+  codex: boolean;
+  opencode: boolean;
+  /** Messages reported by axi-sdk-js while writing hook files. */
+  errors: string[];
+}
+
 export interface AxiHooksAdapter {
-  installHooks(): void;
+  installHooks(o: { execPath: string; homeDir: string }): AxiHooksInstallResult;
 }
 
 export interface InstallerDeps {
@@ -258,12 +272,16 @@ export function createDefaultExecAdapter(): ExecAdapter {
   return {
     async exec(command, args, opts) {
       try {
-        const res = await execFileAsync(command, args, {
+        const pending = execFileAsync(command, args, {
           cwd: opts?.cwd,
           timeout: opts?.timeoutMs ?? 60_000,
           env: opts?.env ?? process.env,
           encoding: "utf8",
         });
+        if (opts?.input !== undefined) {
+          pending.child.stdin?.end(opts.input);
+        }
+        const res = await pending;
         return {
           stdout: res.stdout ?? "",
           stderr: res.stderr ?? "",
@@ -344,12 +362,23 @@ export function createDefaultRouterAdapter(): RouterAdapter {
 /** Default AxiHooksAdapter reusing axi-sdk-js `installSessionStartHooks`. */
 export function createDefaultAxiHooksAdapter(): AxiHooksAdapter {
   return {
-    installHooks() {
+    installHooks(o) {
+      const errors: string[] = [];
       installSessionStartHooks({
         marker: "island-axi",
+        execPath: o.execPath,
         binaryNames: ["island-axi"],
         distEntrypoints: ["build/cli/island-axi.js"],
+        homeDir: o.homeDir,
+        onError: (m) => errors.push(m),
       });
+      const status = sessionStartHookStatus({ marker: "island-axi", homeDir: o.homeDir });
+      return {
+        claude: status.claude.installed,
+        codex: status.codex.installed,
+        opencode: status.opencode.installed,
+        errors,
+      };
     },
   };
 }

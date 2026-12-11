@@ -27,30 +27,112 @@ export interface AtomicWriteHooks {
 const SPECIAL_ENV_CHAR_RE = /[!@^&\s#$"`\\;]/;
 
 /**
+ * Which program reads the `.env` file back:
+ * - `dotenv`: the `dotenv` package (what island-axi and the MCP server use).
+ * - `compose`: Docker Compose, which follows shell-like escaping in double quotes.
+ */
+export type EnvDialect = "dotenv" | "compose";
+
+/** Today's single-quote-or-bare logic, shared by both dialects for quote-free values. */
+function formatQuoteFreeValue(value: string): string {
+  return SPECIAL_ENV_CHAR_RE.test(value) ? `'${value}'` : value;
+}
+
+/**
  * Format an environment variable value safely for `.env` files.
  * Values containing `!`, `@`, `^`, `&`, or whitespace are single-quoted per
- * CODING-STANDARDS.md and REQ-011.
+ * CODING-STANDARDS.md and REQ-011. The `dotenv` dialect (default) picks the quoting
+ * style that `dotenv.parse` reads back exactly, and throws when none can.
  */
-export function formatEnvValue(value: string): string {
+export function formatEnvValue(value: string, dialect: EnvDialect = "dotenv"): string {
   if (value.includes("\0")) {
     throw new Error("Environment variable value must not contain NUL bytes");
   }
   if (value.length === 0) {
     return "''";
   }
-  if (value.includes("'") || value.includes("\n") || value.includes("\r")) {
-    const escaped = value
-      .replace(/\\/g, "\\\\")
-      .replace(/"/g, '\\"')
-      .replace(/\$/g, "\\$")
-      .replace(/\r/g, "\\r")
-      .replace(/\n/g, "\\n");
-    return `"${escaped}"`;
+  const hasLineBreak = /[\r\n]/.test(value);
+
+  if (dialect === "compose") {
+    if (value.includes("'") || hasLineBreak) {
+      const escaped = value
+        .replace(/\\/g, "\\\\")
+        .replace(/"/g, '\\"')
+        .replace(/\$/g, "\\$")
+        .replace(/\r/g, "\\r")
+        .replace(/\n/g, "\\n");
+      return `"${escaped}"`;
+    }
+    return formatQuoteFreeValue(value);
   }
-  if (SPECIAL_ENV_CHAR_RE.test(value)) {
-    return `'${value}'`;
+
+  if (!value.includes("'") && !hasLineBreak) {
+    return formatQuoteFreeValue(value);
   }
-  return value;
+  // dotenv expands \n and \r inside double quotes, and nothing else, so this is exact
+  // as long as the value has no double quote and no literal backslash-n / backslash-r.
+  if (!value.includes('"') && !/\\[nr]/.test(value)) {
+    return `"${value.replace(/\r/g, "\\r").replace(/\n/g, "\\n")}"`;
+  }
+  // Backticks keep everything literal, but cannot hold a line break.
+  if (!hasLineBreak && !value.includes("`")) {
+    return `\`${value}\``;
+  }
+  throw new Error(
+    "This value mixes ', \" and ` quote characters (or a line break with them), which a .env file cannot store exactly. Use the OS keychain or SSH key login instead.",
+  );
+}
+
+/**
+ * Read one value from a `.env` written with the `compose` dialect, undoing exactly what
+ * `formatEnvValue(value, "compose")` did. Returns `undefined` when the key is absent.
+ */
+export function readComposeEnvValue(envPath: string, key: string): string | undefined {
+  const safePath = resolveLocalPath(envPath, ".env path");
+  if (!fs.existsSync(safePath)) {
+    return undefined;
+  }
+  for (const line of fs.readFileSync(safePath, "utf8").split(/\r?\n/)) {
+    const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
+    if (!match || match[1] !== key) {
+      continue;
+    }
+    const raw = match[2]!.trim();
+    if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+      const escapes: Record<string, string> = { n: "\n", r: "\r" };
+      return raw.slice(1, -1).replace(/\\(.)/g, (_m, ch: string) => escapes[ch] ?? ch);
+    }
+    if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
+      return raw.slice(1, -1);
+    }
+    return raw;
+  }
+  return undefined;
+}
+
+/**
+ * Check a configuration directory typed at the prompt. It must be inside the home
+ * directory, because island-axi and the MCP server only read config from there.
+ * Returns an error message, or `undefined` when the path is fine.
+ */
+export function validateConfigRootInput(value: string, homeDir: string): string | undefined {
+  let resolved: string;
+  try {
+    resolved = resolveLocalPath(value.trim(), "config directory");
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err);
+  }
+  let home: string;
+  try {
+    home = fs.realpathSync.native(homeDir);
+  } catch {
+    home = path.resolve(homeDir);
+  }
+  const rel = path.relative(home, resolved);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    return `Configuration directory must be inside your home directory (${home}); island-axi and the MCP server only read config from there.`;
+  }
+  return undefined;
 }
 
 /** Validate and create the configuration root directory with 0700 POSIX mode. */
@@ -165,31 +247,25 @@ export function detectExistingConfig(configRoot: string): ExistingConfigState {
   };
 }
 
-/** Idempotently upsert a device entry into `<configRoot>/devices.json`. */
+/** Idempotently upsert a device entry into `<configRoot>/devices.json`, making it the first (default) entry. */
 export function upsertDeviceInventory(
   devicesPath: string,
   device: DeviceConfig,
   platform: NodeJS.Platform = process.platform,
+  options: { replaceId?: string } = {},
 ): DeviceConfig[] {
   const safePath = resolveLocalPath(devicesPath, "devices.json path");
   const clean = sanitizeDeviceEntry(device);
   const existing = readExistingDevices(safePath);
 
-  const next: DeviceConfig[] = [];
-  let replaced = false;
-  for (const item of existing) {
-    if (item.id === clean.id) {
-      if (!replaced) {
-        next.push(clean);
-        replaced = true;
-      }
-    } else {
-      next.push(sanitizeDeviceEntry(item));
-    }
-  }
-  if (!replaced) {
-    next.push(clean);
-  }
+  // The router just set up goes first so it becomes the default device.
+  // `replaceId` drops the entry it replaces (a router renamed while updating it).
+  const next: DeviceConfig[] = [
+    clean,
+    ...existing
+      .filter((item) => item.id !== clean.id && item.id !== options.replaceId)
+      .map(sanitizeDeviceEntry),
+  ];
 
   atomicWriteFileSync(safePath, `${JSON.stringify(next, null, 2)}\n`, { platform });
   return next;
@@ -203,6 +279,7 @@ export function upsertEnvFile(
   envPath: string,
   updates: Record<string, string | null | undefined>,
   platform: NodeJS.Platform = process.platform,
+  dialect: EnvDialect = "dotenv",
 ): void {
   const safePath = resolveLocalPath(envPath, ".env path");
   const existingContent = fs.existsSync(safePath) ? fs.readFileSync(safePath, "utf8") : "";
@@ -243,13 +320,13 @@ export function upsertEnvFile(
     const nextVal = pendingKeys.get(key);
     pendingKeys.delete(key);
     if (nextVal !== null && nextVal !== undefined) {
-      outputLines.push(`${key}=${formatEnvValue(nextVal)}`);
+      outputLines.push(`${key}=${formatEnvValue(nextVal, dialect)}`);
     }
   }
 
   for (const [key, val] of pendingKeys.entries()) {
     if (val !== null) {
-      outputLines.push(`${key}=${formatEnvValue(val)}`);
+      outputLines.push(`${key}=${formatEnvValue(val, dialect)}`);
     }
   }
 

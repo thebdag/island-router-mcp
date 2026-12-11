@@ -34,6 +34,7 @@ Please include:
 
 ### 1. SSH Transport & Host-Key Verification
 - SSH connections verify router host keys against `~/.ssh/known_hosts`, a custom file specified via `ROUTER_KNOWN_HOSTS`, or a per-device `hostKeyFingerprint` entry in `devices.json`.
+- When a router's host key is unknown, the guided installer can pin the fingerprint it received (trust on first use). It asks for explicit confirmation (default No) and warns to do this only on your own network. A pinned fingerprint makes every later connection refuse any other key.
 - Unknown or mismatched host keys are rejected by default to prevent MITM attacks.
 - Disabling verification for isolated lab setups requires an explicit opt-in (`ISLAND_SSH_INSECURE_HOST_KEY=true`).
 

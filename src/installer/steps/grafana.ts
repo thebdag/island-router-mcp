@@ -13,6 +13,7 @@ import { SYSLOG_LEVEL_NAMES } from "../../core/syslog.js";
 import { validateIp } from "../../core/validate.js";
 import type { DeviceConfig } from "../../islandSsh.js";
 import { resolveLocalPath } from "../../safePath.js";
+import { axiCommand } from "../axiCommand.js";
 import { unwrapPrompt, type FetchAdapter, type InstallerDeps } from "../prompts.js";
 import {
   generateObservabilityFiles,
@@ -21,7 +22,7 @@ import {
   type ObservabilityTemplateOptions,
 } from "../templates/observability.js";
 import { redactSecrets, validatePortInput } from "./router.js";
-import { atomicWriteFileSync, upsertEnvFile } from "./storage.js";
+import { atomicWriteFileSync, readComposeEnvValue, upsertEnvFile } from "./storage.js";
 
 export interface GrafanaStepContext {
   configRoot: string;
@@ -30,7 +31,13 @@ export interface GrafanaStepContext {
   routerPassword?: string;
   routerVerified: boolean;
   routerHostname?: string;
-  onExternalSideEffect?: () => void;
+  /**
+   * Called as soon as a change is made outside the installer's own config (files, containers,
+   * router). `external` is true for actions that keep running or live on another machine.
+   */
+  onChange?: (what: string, external?: boolean) => void;
+  /** Grafana admin password saved before a Fresh reset cleared observability/.env. */
+  previousGrafanaPassword?: string;
   healthTimeoutMs?: number;
   healthPollIntervalMs?: number;
 }
@@ -46,6 +53,10 @@ export interface GrafanaStepResult {
   customTopics?: string[];
   dockerNote?: string;
   grafanaPassword?: string;
+  /** Local stack only: true when both Loki and Grafana answered their health probes. */
+  healthy?: boolean;
+  /** Why a local stack was only scaffolded, so the summary can say the real reason. */
+  scaffoldReason?: "docker-unavailable" | "compose-failed";
 }
 
 const RETENTION_RE = /^\d+[hdw]$/i;
@@ -53,7 +64,7 @@ const RETENTION_RE = /^\d+[hdw]$/i;
 export function validateSyslogLevelInput(value: string): string | undefined {
   const trimmed = value.trim();
   if (!/^[0-7]$/.test(trimmed)) {
-    return "Syslog severity level must be a numeric digit from 0 (emerg) to 7 (debug)";
+    return "Syslog level must be one digit from 0 (critical system failure) to 7 (verbose debug)";
   }
   return undefined;
 }
@@ -179,14 +190,15 @@ export async function runGrafanaStep(
 
   // REQ-020: Optional customization of syslog port, severity level, protocol, and retention
   let syslogPort = deploymentMode === "local" ? 1514 : 514;
-  let syslogLevel = 6;
+  // 5 = informational on Island Router (6 is debug), so Loki is not flooded with debug noise.
+  let syslogLevel = 5;
   let syslogProtocol: "udp" | "tcp" = "udp";
   let retentionPeriod = "30d";
 
   const customizeAdvanced = unwrapPrompt(
     prompts,
     await prompts.confirm({
-      message: `Customize syslog port (${syslogPort}), numeric severity (${syslogLevel}), or retention (${retentionPeriod})?`,
+      message: `Customize syslog port (${syslogPort}), numeric severity (${syslogLevel} = ${SYSLOG_LEVEL_NAMES[syslogLevel]}), or retention (${retentionPeriod})?`,
       initialValue: false,
     }),
   );
@@ -207,7 +219,7 @@ export async function runGrafanaStep(
     const levelRaw = unwrapPrompt(
       prompts,
       await prompts.text({
-        message: "Island Router numeric syslog severity level (0=emerg .. 6=info .. 7=debug)",
+        message: "Island Router syslog level (0=critical failure, 4=warning, 5=informational, 6=debug, 7=verbose debug)",
         placeholder: String(syslogLevel),
         defaultValue: String(syslogLevel),
         initialValue: String(syslogLevel),
@@ -262,28 +274,47 @@ export async function runGrafanaStep(
   let dockerNote: string | undefined;
   let receiverIp: string;
   let grafanaPassword: string | undefined;
+  let healthy: boolean | undefined;
+  let scaffoldReason: GrafanaStepResult["scaffoldReason"];
 
   if (deploymentMode === "local") {
-    // REQ-018: Non-default Grafana admin password (never hardcoded "changeme")
+    // REQ-018: Non-default Grafana admin password (never hardcoded "changeme").
+    // Grafana only reads the admin password the first time it creates its data volume, so a
+    // re-run keeps the saved password unless the user explicitly asks for a new one.
+    const savedPassword =
+      ctx.previousGrafanaPassword ??
+      readComposeEnvValue(path.join(obsDir, ".env"), "GRAFANA_ADMIN_PASSWORD");
     const passMode = unwrapPrompt(
       prompts,
-      await prompts.select<"generate" | "custom">({
+      await prompts.select<"keep" | "generate" | "custom">({
         message: "Grafana admin password (saved in 0600 observability/.env, never hardcoded)",
-        initialValue: "generate",
+        initialValue: savedPassword ? "keep" : "generate",
         options: [
+          ...(savedPassword
+            ? [
+                {
+                  value: "keep" as const,
+                  label: "Keep the current Grafana admin password (recommended)",
+                },
+              ]
+            : []),
           {
             value: "generate",
-            label: "Auto-generate strong random password (recommended)",
+            label: savedPassword
+              ? "Set a new random password"
+              : "Auto-generate strong random password (recommended)",
           },
           {
             value: "custom",
-            label: "Enter a custom password",
+            label: savedPassword ? "Set a new custom password" : "Enter a custom password",
           },
         ],
       }),
     );
 
-    if (passMode === "generate") {
+    if (passMode === "keep" && savedPassword) {
+      grafanaPassword = savedPassword;
+    } else if (passMode === "generate") {
       grafanaPassword = `isl-${randomHex(12)}`;
     } else {
       grafanaPassword = unwrapPrompt(
@@ -294,6 +325,9 @@ export async function runGrafanaStep(
         }),
       );
     }
+
+    const passwordChanged = savedPassword !== undefined && grafanaPassword !== savedPassword;
+    let passwordApplied = false;
 
     // Generate and atomically write all observability stack files
     const generated = generateObservabilityFiles(templateOpts);
@@ -308,6 +342,7 @@ export async function runGrafanaStep(
         GF_SECURITY_ADMIN_PASSWORD: grafanaPassword,
       },
       platform,
+      "compose",
     );
     for (const [relPath, content] of Object.entries(generated)) {
       const target = resolveLocalPath(path.join(obsDir, relPath), `observability file ${relPath}`);
@@ -316,6 +351,7 @@ export async function runGrafanaStep(
     if (includeTrafficEtl) {
       fs.mkdirSync(path.join(obsDir, "traffic-data"), { recursive: true });
     }
+    ctx.onChange?.(`Wrote Grafana stack files to ${obsDir}`);
 
     // Verify Docker & Docker Compose availability (REQ-ERR-003)
     const dockerSpin = prompts.spinner();
@@ -337,13 +373,14 @@ export async function runGrafanaStep(
       );
       prompts.info(`  cd ${obsDir} && docker compose up -d`);
       mode = "local-scaffolded";
+      scaffoldReason = "docker-unavailable";
       grafanaUrl = "http://localhost:3000";
       dockerNote = `cd ${obsDir} && docker compose up -d`;
     } else {
       dockerSpin.stop("Docker & Docker Compose ready", "pass");
 
       // Mark external side effect before starting containers (REQ-008)
-      ctx.onExternalSideEffect?.();
+      ctx.onChange?.(`Started Docker Compose in ${obsDir} (containers keep running)`, true);
 
       const upSpin = prompts.spinner();
       upSpin.start("Starting Loki, Promtail & Grafana via `docker compose up -d`...");
@@ -356,6 +393,7 @@ export async function runGrafanaStep(
         const upErr = upRes.stderr.trim() || upRes.stdout.trim() || "docker compose up failed";
         upSpin.stop(`Docker Compose failed: ${upErr}`, "warn");
         mode = "local-scaffolded";
+        scaffoldReason = "compose-failed";
         grafanaUrl = "http://localhost:3000";
         dockerNote = `cd ${obsDir} && docker compose up -d`;
       } else {
@@ -377,6 +415,7 @@ export async function runGrafanaStep(
           ),
         ]);
 
+        healthy = lokiOk && grafanaOk;
         if (lokiOk && grafanaOk) {
           healthSpin.stop("Loki and Grafana health probes returned HTTP 200", "pass");
           mode = "local-running";
@@ -386,7 +425,17 @@ export async function runGrafanaStep(
           mode = "local-running";
         }
         grafanaUrl = "http://localhost:3000";
+
+        if (passwordChanged && grafanaOk) {
+          passwordApplied = await resetGrafanaAdminPassword(deps, obsDir, grafanaPassword);
+        }
       }
+    }
+
+    if (passwordChanged && !passwordApplied) {
+      prompts.warn(
+        `Grafana keeps its earlier admin password until it is reset. Once Grafana is running, run in ${obsDir}: docker compose exec grafana grafana cli admin reset-admin-password --password-from-stdin  (and paste GRAFANA_ADMIN_PASSWORD from observability/.env).`,
+      );
     }
 
     // Suggest detected LAN IPv4 address for router syslog forwarding (ASM-002 / RSK-003)
@@ -431,6 +480,7 @@ export async function runGrafanaStep(
       "Grafana dashboard export",
     );
     atomicWriteFileSync(dashboardPath, renderGrafanaDashboard(templateOpts), { platform });
+    ctx.onChange?.(`Wrote ${dashboardPath}`);
     prompts.success(`Exported customizable Grafana starter dashboard to ${dashboardPath}`);
   }
 
@@ -448,7 +498,10 @@ export async function runGrafanaStep(
     );
 
     if (confirmPush) {
-      ctx.onExternalSideEffect?.();
+      ctx.onChange?.(
+        `Sent syslog settings to router '${ctx.device.id}' and ran write memory`,
+        true,
+      );
       const syslogSpin = prompts.spinner();
       syslogSpin.start(`Configuring syslog on ${ctx.device.id} via core configSyslog()...`);
       try {
@@ -463,11 +516,17 @@ export async function runGrafanaStep(
           ctx.routerPassword,
         );
         syslogConfigured = true;
-        const verifiedServer = res.verified_config?.server || `${receiverIp}:${syslogPort}`;
-        syslogSpin.stop(
-          `Router syslog configured & saved (${verifiedServer}, level ${res.level})`,
-          "pass",
-        );
+        if (res.verified_config?.server) {
+          syslogSpin.stop(
+            `Router syslog configured & saved (${res.verified_config.server}, level ${res.level})`,
+            "pass",
+          );
+        } else {
+          syslogSpin.stop(
+            "Router accepted the syslog settings and saved them, but `show syslog` did not list a server. Check it on the router with `show syslog`.",
+            "warn",
+          );
+        }
       } catch (err) {
         const safeMsg = redactSecrets(err instanceof Error ? err.message : String(err), [
           ctx.routerPassword,
@@ -475,7 +534,7 @@ export async function runGrafanaStep(
         ]);
         syslogSpin.stop(`Router syslog push failed: ${safeMsg}`, "warn");
         prompts.info(
-          `You can apply it later via: island-axi configure set-syslog --server-ip ${receiverIp} --port ${syslogPort} --level ${syslogLevel} --protocol ${syslogProtocol} --confirm`,
+          `You can apply it later via: ${axiCommand(deps.serverEntrypoint, `configure set-syslog --server-ip ${receiverIp} --port ${syslogPort} --level ${syslogLevel} --protocol ${syslogProtocol} --confirm`)}`,
         );
       }
     } else {
@@ -483,7 +542,7 @@ export async function runGrafanaStep(
     }
   } else {
     prompts.info(
-      `Router SSH was not verified in this session. Push syslog later with: island-axi configure set-syslog --server-ip ${receiverIp} --port ${syslogPort} --level ${syslogLevel} --protocol ${syslogProtocol} --confirm`,
+      `Router SSH was not verified in this session. Push syslog later with: ${axiCommand(deps.serverEntrypoint, `configure set-syslog --server-ip ${receiverIp} --port ${syslogPort} --level ${syslogLevel} --protocol ${syslogProtocol} --confirm`)}`,
     );
   }
 
@@ -498,5 +557,44 @@ export async function runGrafanaStep(
     customTopics,
     dockerNote,
     grafanaPassword,
+    healthy,
+    scaffoldReason,
   };
+}
+
+/**
+ * Apply a new admin password to a Grafana that already has a data volume. The password
+ * goes over stdin so it never appears in the process list.
+ */
+async function resetGrafanaAdminPassword(
+  deps: InstallerDeps,
+  obsDir: string,
+  password: string,
+): Promise<boolean> {
+  const spin = deps.prompts.spinner();
+  spin.start("Applying the new Grafana admin password...");
+  const res = await deps.exec.exec(
+    "docker",
+    [
+      "compose",
+      "exec",
+      "-T",
+      "grafana",
+      "grafana",
+      "cli",
+      "admin",
+      "reset-admin-password",
+      "--password-from-stdin",
+    ],
+    { cwd: obsDir, timeoutMs: 60_000, input: password },
+  );
+  if (res.exitCode === 0) {
+    spin.stop("Grafana admin password updated", "pass");
+    return true;
+  }
+  const detail = redactSecrets(res.stderr.trim() || res.stdout.trim() || `exit code ${res.exitCode}`, [
+    password,
+  ]);
+  spin.stop(`Could not update the Grafana admin password: ${detail}`, "warn");
+  return false;
 }

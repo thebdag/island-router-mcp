@@ -24,6 +24,7 @@ import {
   unwrapPrompt,
   type InstallerDeps,
 } from "./prompts.js";
+import { axiCommand } from "./axiCommand.js";
 import { runAiClientsStep, type AiClientPatchResult } from "./steps/aiClients.js";
 import { runAxiHooksStep, type AxiHooksStepResult } from "./steps/axiHooks.js";
 import {
@@ -37,9 +38,12 @@ import { redactSecrets, runRouterStep } from "./steps/router.js";
 import {
   detectExistingConfig,
   ensureConfigRoot,
+  readComposeEnvValue,
   resetConfigRoot,
   upsertDeviceInventory,
   upsertEnvFile,
+  validateConfigRootInput,
+  type ExistingConfigState,
 } from "./steps/storage.js";
 import {
   detectTerminalCapabilities,
@@ -73,6 +77,73 @@ export interface InstallerRunResult {
   cancelled?: boolean;
 }
 
+/** Changes the interactive installer has already made in this process, for the cancel note. */
+let changesThisRun: string[] = [];
+/** True once Docker Compose or a router write was started (they outlive the installer). */
+let externalActionStarted = false;
+
+function recordChange(what: string, external = false): void {
+  changesThisRun.push(what);
+  if (external) externalActionStarted = true;
+}
+
+/**
+ * Clear the previous install for a Fresh reset. Runs only once the new router settings are
+ * ready to save, so cancelling earlier in the wizard leaves everything as it was.
+ * Returns the old Grafana admin password: the kept Grafana data volume still expects it.
+ */
+async function runFreshReset(
+  deps: InstallerDeps,
+  existing: ExistingConfigState,
+  configRoot: string,
+): Promise<string | undefined> {
+  const { prompts, platform } = deps;
+  const previousGrafanaPassword = readComposeEnvValue(
+    path.join(existing.observabilityDir, ".env"),
+    "GRAFANA_ADMIN_PASSWORD",
+  );
+
+  if (fs.existsSync(path.join(existing.observabilityDir, "docker-compose.yml"))) {
+    const spin = prompts.spinner();
+    spin.start("Stopping the Grafana containers (docker compose down; stored data is kept)...");
+    const res = await deps.exec.exec("docker", ["compose", "down"], {
+      cwd: existing.observabilityDir,
+      timeoutMs: 120_000,
+    });
+    if (res.exitCode === 0) {
+      spin.stop("Grafana containers stopped", "pass");
+      recordChange("Stopped the Grafana containers", true);
+    } else {
+      const detail = (res.stderr.trim() || res.stdout.trim()).split(/\r?\n/)[0] || `exit code ${res.exitCode}`;
+      spin.stop(`Could not stop the Grafana containers: ${detail}`, "warn");
+      prompts.warn("If they are still running, stop them with: docker compose -p observability down");
+    }
+  }
+
+  const previousDeviceId = readEnvFile(existing.envPath)["ISLAND_DEVICE_ID"];
+  await forgetRouterPasswords(deps.secrets, [
+    ...existing.existingDevices.map((d) => d.id),
+    ...(previousDeviceId ? [previousDeviceId] : []),
+  ]);
+  resetConfigRoot(configRoot);
+  ensureConfigRoot(configRoot, platform);
+  recordChange(
+    `Cleared devices.json, .env and observability/ in ${configRoot} and removed any saved router passwords`,
+  );
+  return previousGrafanaPassword;
+}
+
+/** Plain-language note about what a cancelled run did and did not change. */
+export function formatCancelNote(): string {
+  if (changesThisRun.length === 0) {
+    return "Setup cancelled. Nothing was changed.";
+  }
+  const external = externalActionStarted
+    ? " An external action (Docker Compose or a router write) was already initiated."
+    : "";
+  return `Setup cancelled. These changes were already made: ${changesThisRun.join("; ")}.${external} Run npx island-router-mcp again to finish.`;
+}
+
 export function readPackageVersion(): string {
   try {
     const here = path.dirname(fileURLToPath(import.meta.url));
@@ -101,7 +172,7 @@ export function formatHelpText(version: string): string {
     "",
     "Named operational binaries (strictly non-interactive):",
     "  island-axi           Token-efficient agent CLI (TOON output)",
-    "  island-mcp-server    MCP stdio server for Cursor, Claude Desktop & Antigravity",
+    "  island-mcp-server    MCP stdio server for Cursor, Claude Desktop, Claude Code & Antigravity",
     "",
     "Default configuration root:",
     "  ~/.island-router/    (devices.json, 0600 .env, optional observability/)",
@@ -109,7 +180,9 @@ export function formatHelpText(version: string): string {
   ].join("\n");
 }
 
-export function formatNonTtyError(): string {
+export function formatNonTtyError(
+  serverEntrypoint: string = resolveDefaultServerEntrypoint(),
+): string {
   return [
     "[island-router-mcp] Interactive TTY required for the guided installer.",
     "",
@@ -119,7 +192,7 @@ export function formatNonTtyError(): string {
     "  export ROUTER_PASS='your-router-password'   # single-quote if containing ! @ ^ &",
     "",
     "Then invoke non-interactive operational binaries directly:",
-    "  island-axi status",
+    `  ${axiCommand(serverEntrypoint, "status")}`,
     "  island-mcp-server",
     "",
   ].join("\n");
@@ -163,6 +236,16 @@ export async function runInstaller(
   const writeErr = options.stderr ?? ((chunk: string) => process.stderr.write(chunk));
   const version = options.deps?.version ?? readPackageVersion();
 
+  // Fail loudly on anything we do not understand, rather than silently running the wizard.
+  const knownFlags = new Set(["--help", "-h", "--version", "-v"]);
+  const unknownFlag = argv.find((arg) => !knownFlags.has(arg));
+  if (unknownFlag !== undefined) {
+    writeErr(
+      `[island-router-mcp] Unknown option: ${unknownFlag}\nRun \`npx island-router-mcp --help\` for usage.\n`,
+    );
+    return { exitCode: 2 };
+  }
+
   // REQ-NFR-004: Non-interactive --help and --version exit 0 immediately
   if (argv.includes("--help") || argv.includes("-h")) {
     writeOut(formatHelpText(version));
@@ -184,7 +267,8 @@ export async function runInstaller(
   const deps = buildDefaultDeps(options.deps);
   const { prompts, caps, homeDir, platform } = deps;
 
-  let externalSideEffectStarted = false;
+  changesThisRun = [];
+  externalActionStarted = false;
   const knownSecrets: Array<string | undefined> = [];
 
   try {
@@ -205,14 +289,7 @@ export async function runInstaller(
           placeholder: defaultRoot,
           defaultValue: defaultRoot,
           initialValue: defaultRoot,
-          validate: (val) => {
-            try {
-              resolveLocalPath(val.trim(), "config directory");
-              return undefined;
-            } catch (err) {
-              return err instanceof Error ? err.message : String(err);
-            }
-          },
+          validate: (val) => validateConfigRootInput(val, homeDir),
         }),
       ).trim();
       configRoot = ensureConfigRoot(enteredRoot, platform);
@@ -222,7 +299,7 @@ export async function runInstaller(
     const existing = detectExistingConfig(configRoot);
     let mode: ReRunMode | "first_run" = "first_run";
 
-    if (existing.exists) {
+    while (existing.exists) {
       mode = unwrapPrompt(
         prompts,
         await prompts.select<ReRunMode>({
@@ -241,7 +318,7 @@ export async function runInstaller(
             {
               value: "rewire_clients",
               label: "Re-wire AI clients",
-              hint: "Cursor, Claude Desktop, Antigravity & island-axi hooks",
+              hint: "Cursor, Claude Desktop, Claude Code, Antigravity & island-axi hooks",
             },
             {
               value: "fresh_reset",
@@ -252,19 +329,36 @@ export async function runInstaller(
         }),
       );
 
-      if (mode === "fresh_reset") {
-        const previousDeviceId = readEnvFile(existing.envPath)["ISLAND_DEVICE_ID"];
-        await forgetRouterPasswords(deps.secrets, [
-          ...existing.existingDevices.map((d) => d.id),
-          ...(previousDeviceId ? [previousDeviceId] : []),
-        ]);
-        resetConfigRoot(configRoot);
-        ensureConfigRoot(configRoot, platform);
+      if (mode !== "fresh_reset") {
+        break;
+      }
+      const confirmed = unwrapPrompt(
+        prompts,
+        await prompts.confirm({
+          message: `Fresh reset deletes devices.json, .env and observability/ in ${configRoot}, stops the Grafana containers (their stored logs and dashboards are kept), and removes saved router passwords from the keychain. Nothing is deleted until the new router settings are saved. Continue?`,
+          initialValue: false,
+        }),
+      );
+      if (confirmed) {
+        break;
       }
     }
 
     const devicesPath = path.join(configRoot, "devices.json");
     const envPath = path.join(configRoot, ".env");
+
+    // island-axi reads ~/.island-router unless ISLAND_DEVICE_INVENTORY points elsewhere.
+    let isDefaultRoot = false;
+    try {
+      isDefaultRoot =
+        configRoot === resolveLocalPath(path.join(homeDir, ".island-router"), "config directory");
+    } catch (err) {
+      if (!(err instanceof PathAccessError)) throw err;
+    }
+    const inventoryExport =
+      platform === "win32"
+        ? `$env:ISLAND_DEVICE_INVENTORY='${devicesPath.replace(/'/g, "''")}'`
+        : `export ISLAND_DEVICE_INVENTORY='${devicesPath.replace(/'/g, "'\\''")}'`;
 
     // Move a plain-text ROUTER_PASS from an older install into the OS keychain.
     if (existing.exists && mode !== "fresh_reset") {
@@ -275,6 +369,7 @@ export async function runInstaller(
         platform,
       );
       if (migration.status === "moved") {
+        recordChange(`Moved the router password from .env into the ${migration.label}`);
         prompts.success(`Moved the saved router password from ${envPath} into the ${migration.label}`);
       } else if (migration.status === "kept") {
         prompts.warn(
@@ -302,6 +397,7 @@ export async function runInstaller(
     let routerFirmware: string | undefined;
     let routerHostname: string | undefined;
     let passwordStore: string | undefined;
+    let previousGrafanaPassword: string | undefined;
 
     if (runRouter) {
       currentStep += 1;
@@ -319,8 +415,27 @@ export async function runInstaller(
       routerFirmware = routerResult.versionInfo?.firmware || undefined;
       routerHostname = routerResult.versionInfo?.hostname || undefined;
 
-      // REQ-011: Persist devices.json (zero password fields) and 0600 .env
-      upsertDeviceInventory(devicesPath, routerResult.device, platform);
+      if (mode === "fresh_reset") {
+        previousGrafanaPassword = await runFreshReset(deps, existing, configRoot);
+      }
+
+      // REQ-011: Persist devices.json (zero password fields) and 0600 .env.
+      // "Update router credentials" edits the existing router, so a new name replaces the old entry.
+      const renamedFrom =
+        mode === "update_router" &&
+        existing.existingDevices[0] &&
+        existing.existingDevices[0].id !== routerResult.device.id
+          ? existing.existingDevices[0].id
+          : undefined;
+      upsertDeviceInventory(devicesPath, routerResult.device, platform, {
+        replaceId: renamedFrom,
+      });
+      // Record each write as soon as it lands: a Ctrl+C during the next await
+      // must still list it in the cancel note.
+      recordChange(`Saved router settings to ${devicesPath}`);
+      if (renamedFrom) {
+        await forgetRouterPasswords(deps.secrets, [renamedFrom]);
+      }
       const envUpdates: Record<string, string | null | undefined> = {
         ISLAND_DEVICE_INVENTORY: devicesPath,
         ISLAND_DEVICE_ID: routerResult.device.id,
@@ -338,7 +453,13 @@ export async function runInstaller(
         passwordStore =
           saved.result.location === "keychain" ? saved.result.label : "0600 .env file";
         if (saved.result.location === "keychain") {
+          recordChange(`Saved the router password to the ${saved.result.label}`);
           prompts.success(`Saved router password to the ${saved.result.label}`);
+          if (deps.env["ROUTER_PASS"]) {
+            prompts.warn(
+              "ROUTER_PASS is set in this shell. island-axi and the MCP server use it instead of the password saved in the keychain. Remove it from your shell profile (unset ROUTER_PASS) unless you want that.",
+            );
+          }
         } else {
           prompts.warn(
             `No OS keychain available (${saved.result.reason}). Saved the router password in the private 0600 ${envPath} instead.`,
@@ -349,14 +470,24 @@ export async function runInstaller(
         await forgetRouterPasswords(deps.secrets, [routerResult.device.id]);
       }
       upsertEnvFile(envPath, envUpdates, platform);
+      recordChange(`Saved router settings to ${envPath}`);
       prompts.success(`Saved router settings to ${devicesPath} and ${envPath}`);
+      if (!isDefaultRoot) {
+        prompts.warn(
+          `island-axi reads ~/.island-router unless told otherwise. Before using it in a terminal, run: export ISLAND_DEVICE_INVENTORY='${devicesPath}'  (PowerShell: $env:ISLAND_DEVICE_INVENTORY='${devicesPath}'). AI hosts set up here already use this path.`,
+        );
+      }
+      if (renamedFrom) {
+        prompts.info(`Renamed router '${renamedFrom}' to '${routerResult.device.id}'.`);
+        recordChange(`Renamed router '${renamedFrom}' to '${routerResult.device.id}'`);
+      }
     }
 
     let aiClients: AiClientPatchResult[] = [];
     if (runClients) {
       currentStep += 1;
       prompts.print(renderStepHeader(currentStep, totalSteps, "AI Host MCP Configuration", caps));
-      aiClients = await runAiClientsStep(deps, devicesPath);
+      aiClients = await runAiClientsStep(deps, devicesPath, recordChange);
     }
 
     let axiHooks: AxiHooksStepResult | undefined;
@@ -364,6 +495,9 @@ export async function runInstaller(
       currentStep += 1;
       prompts.print(renderStepHeader(currentStep, totalSteps, "island-axi Agent Hooks", caps));
       axiHooks = await runAxiHooksStep(deps);
+      if (axiHooks.configured) {
+        recordChange("Installed island-axi SessionStart hooks");
+      }
     }
 
     let grafana: GrafanaStepResult | undefined;
@@ -379,9 +513,8 @@ export async function runInstaller(
         routerPassword,
         routerVerified,
         routerHostname,
-        onExternalSideEffect: () => {
-          externalSideEffectStarted = true;
-        },
+        previousGrafanaPassword,
+        onChange: recordChange,
         healthTimeoutMs: options.healthTimeoutMs,
         healthPollIntervalMs: options.healthPollIntervalMs,
       });
@@ -389,12 +522,15 @@ export async function runInstaller(
     }
 
     const nextCommands = [
-      "island-axi status",
-      "island-axi neighbors",
-      "island-axi subscribers --category iot",
+      axiCommand(deps.serverEntrypoint, "status"),
+      axiCommand(deps.serverEntrypoint, "neighbors"),
+      axiCommand(deps.serverEntrypoint, "subscribers --category iot"),
     ];
     if (grafana?.mode === "local-scaffolded" && grafana.dockerNote) {
       nextCommands.unshift(grafana.dockerNote);
+    }
+    if (!isDefaultRoot) {
+      nextCommands.unshift(inventoryExport);
     }
 
     const summary: InstallSummary = {
@@ -407,7 +543,7 @@ export async function runInstaller(
             username: activeDevice.username,
             authMethod: activeDevice.authMethod,
             passwordStore,
-            verified: routerVerified,
+            verified: runRouter ? routerVerified : undefined,
             firmware: routerFirmware,
             hostname: routerHostname,
           }
@@ -430,6 +566,8 @@ export async function runInstaller(
             includeTrafficEtl: grafana.includeTrafficEtl,
             customTopics: grafana.customTopics,
             dockerNote: grafana.dockerNote,
+            healthy: grafana.healthy,
+            scaffoldReason: grafana.scaffoldReason,
           }
         : undefined,
       nextCommands,
@@ -441,11 +579,8 @@ export async function runInstaller(
     return { exitCode: 0, summary };
   } catch (err) {
     if (err instanceof InstallerCancelledError) {
-      const note =
-        externalSideEffectStarted || err.externalSideEffectStarted
-          ? "Setup cancelled. Note: an external action (Docker Compose or router write memory) was already initiated."
-          : "Setup cancelled. No partial configuration changes were left behind.";
-      prompts.print(renderStatusLine("warn", note, caps));
+      if (err.externalSideEffectStarted) externalActionStarted = true;
+      prompts.print(renderStatusLine("warn", formatCancelNote(), caps));
       return { exitCode: 130, cancelled: true };
     }
 

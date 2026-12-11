@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { InstallerDeps, PromptAdapter, SelectPromptOptions } from "../src/installer/prompts.js";
+import { validateSyslogLevelInput } from "../src/installer/steps/grafana.js";
+import { runRouterStep } from "../src/installer/steps/router.js";
 import {
   generateObservabilityFiles,
   parseCustomTopics,
@@ -118,5 +121,33 @@ describe("observability templates (REQ-018, REQ-020, REQ-021, REQ-022)", () => {
       true,
     );
     expect(dashboard.annotations.list.some((a) => a.name === "Priority: guest vlan")).toBe(true);
+  });
+});
+
+describe("installer prompt wording (F15)", () => {
+  it("describes the syslog level range in the router's own terms", () => {
+    expect(validateSyslogLevelInput("9")).toContain("verbose debug");
+    expect(validateSyslogLevelInput("6")).toBeUndefined();
+  });
+
+  it("tells the operator the password goes to the OS keychain, not just .env", async () => {
+    const CANCEL = Symbol("cancel");
+    const answers: unknown[] = ["island-edge-1", "192.168.2.1", "22", "admin"];
+    let idx = 0;
+    let authSelect: SelectPromptOptions<string> | undefined;
+    const prompts = {
+      text: async () => answers[idx++],
+      select: async (o: SelectPromptOptions<string>) => {
+        authSelect = o;
+        return CANCEL;
+      },
+      isCancel: (v: unknown): v is symbol => v === CANCEL,
+    } as unknown as PromptAdapter;
+
+    await expect(
+      runRouterStep({ prompts, secrets: undefined } as unknown as InstallerDeps),
+    ).rejects.toThrow(/cancelled/);
+    const passwordOption = authSelect?.options.find((o) => o.value === "password");
+    expect(passwordOption?.hint).toContain("keychain");
   });
 });
