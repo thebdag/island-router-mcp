@@ -9,10 +9,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 ## [Unreleased]
 
 ### Security
+- Bumped transitive `express-rate-limit` from 8.7.1 to 8.7.5 to clear GHSA-cppf-2hm6-mrvm and CVE-2026-126204.
+- Bumped transitive `qs` from 6.16.1 to 6.16.2 to clear CVE-2026-110910.
 - The guided installer now saves the router SSH password in the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) through `@napi-rs/keyring`, instead of plain text in `.env`. When no keychain is available (headless Linux, WSL, Docker) or `ISLAND_KEYCHAIN=off`, it falls back to the private `0600` `.env` and says so.
 - Existing installs: the next installer run moves a plain-text `ROUTER_PASS` from `~/.island-router/.env` into the keychain, and deletes it from `.env` only after the keychain copy reads back.
 - On Linux the keychain is pinned to Secret Service, so a password is never put in the kernel keyring, which is wiped at logout.
 - Fresh reset also removes the router password from the keychain.
+
+### Added
+- Unit tests covering CLI output parsers (`test/parsers.test.ts`), core query/configure dispatch and validators (`test/core-dispatch.test.ts`), AXI CLI commands (`test/cli-commands.test.ts`), and device inventory loading (`test/devices.test.ts`), raising statement coverage above 80% with an enforced 80% statement coverage threshold in `vitest.config.ts`.
+- `GOVERNANCE.md` documenting project roles, decision-making, and OIDC release access continuity, plus a Roadmap section in `README.md` and DCO 1.1 sign-off / signed release tag guidance in `CONTRIBUTING.md` for OpenSSF Best Practices Silver alignment.
 
 ### Changed
 - The SSH layer looks up the password in this order: explicit argument, `ROUTER_PASS`, OS keychain. A missing password now tells the user how to fix it.

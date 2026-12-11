@@ -38,7 +38,9 @@ flowchart TD
 
 ## Start
 
-Node.js 22+. SSH to the router (password or key).
+**Requirements**
+Node.js 22+. 
+SSH to the router (password or key).
 
 ### One-step guided installer (recommended)
 
@@ -177,6 +179,14 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model and private vulnerabi
 | `exec` returns nothing | The CLI is stateful. Use an interactive shell. |
 | `Unknown device_id` | Match `devices.json`, or set `ISLAND_DEVICE_ID`. |
 | Syslog level rejected | Send `0`–`7`, not `info`. |
+
+## Roadmap
+
+- **Firmware coverage:** Track new Island Router firmware 4.x+ CLI additions across `src/parsers/` and `src/core/`.
+- **Fleet & observability:** Expand multi-router compliance/drift baselines, scheduled backups, and Grafana/Loki traffic ETL panels.
+- **Supply-chain & quality:** Maintain ≥ 80% automated statement coverage, signed git tags + SLSA/Sigstore immutable releases, and OpenSSF Best Practices Silver/Gold alignment.
+
+See [`GOVERNANCE.md`](GOVERNANCE.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) to get involved.
 
 ## License
 
