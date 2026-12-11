@@ -9,7 +9,7 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import os from "node:os";
 import { promisify } from "node:util";
-import { installSessionStartHooks } from "axi-sdk-js";
+import { installSessionStartHooks, sessionStartHookStatus } from "axi-sdk-js";
 import { configSyslog } from "../core/configure.js";
 import type { SecretStore } from "../credentialStore.js";
 import { withSession } from "../core/session.js";
@@ -138,8 +138,16 @@ export interface RouterAdapter {
   ): Promise<Awaited<ReturnType<typeof configSyslog>>>;
 }
 
+export interface AxiHooksInstallResult {
+  claude: boolean;
+  codex: boolean;
+  opencode: boolean;
+  /** Messages reported by axi-sdk-js while writing hook files. */
+  errors: string[];
+}
+
 export interface AxiHooksAdapter {
-  installHooks(): void;
+  installHooks(o: { execPath: string; homeDir: string }): AxiHooksInstallResult;
 }
 
 export interface InstallerDeps {
@@ -344,12 +352,23 @@ export function createDefaultRouterAdapter(): RouterAdapter {
 /** Default AxiHooksAdapter reusing axi-sdk-js `installSessionStartHooks`. */
 export function createDefaultAxiHooksAdapter(): AxiHooksAdapter {
   return {
-    installHooks() {
+    installHooks(o) {
+      const errors: string[] = [];
       installSessionStartHooks({
         marker: "island-axi",
+        execPath: o.execPath,
         binaryNames: ["island-axi"],
         distEntrypoints: ["build/cli/island-axi.js"],
+        homeDir: o.homeDir,
+        onError: (m) => errors.push(m),
       });
+      const status = sessionStartHookStatus({ marker: "island-axi", homeDir: o.homeDir });
+      return {
+        claude: status.claude.installed,
+        codex: status.codex.installed,
+        opencode: status.opencode.installed,
+        errors,
+      };
     },
   };
 }

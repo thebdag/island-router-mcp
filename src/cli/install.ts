@@ -4,10 +4,10 @@
  * Launches the interactive guided installer with instant SIGINT (exit 130) handling.
  */
 
-import { runInstaller } from "../installer/index.js";
+import { formatCancelNote, runInstaller } from "../installer/index.js";
 
 process.once("SIGINT", () => {
-  process.stdout.write("\nSetup cancelled. Goodbye!\n");
+  process.stdout.write(`\n${formatCancelNote()}\n`);
   process.exit(130);
 });
 

@@ -291,7 +291,15 @@ describe("runRouterStep password handling", () => {
       configureSyslog: vi.fn(),
     };
 
-    const res = await runRouterStep({ prompts: h.prompts, router, secrets: undefined } as unknown as InstallerDeps);
+    const res = await runRouterStep({
+      prompts: h.prompts,
+      router,
+      secrets: undefined,
+      serverEntrypoint: "/opt/island-router-mcp/build/server.js",
+      // A failed login starts the router's 60 s cooldown; skip the real wait here.
+      now: () => new Date(0),
+      sleep: async () => {},
+    } as unknown as InstallerDeps);
 
     expect(h.warnings.join("\n")).toContain("router rejected your SSH key");
     // selects: auth method, proceed menu, auth method again

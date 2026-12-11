@@ -15,8 +15,9 @@ export function getDefaultConfigRoot(): string {
 }
 
 /**
- * Load `.env` from cwd first, then fall back to `~/.island-router/.env`.
- * Existing process environment variables and cwd `.env` take precedence.
+ * Load `.env` from cwd first, then the `.env` next to `ISLAND_DEVICE_INVENTORY` (when set),
+ * then fall back to `~/.island-router/.env`.
+ * Existing process environment variables and earlier files take precedence.
  */
 export function loadDefaultEnv(): void {
   const cwdEnv = path.resolve(".env");
@@ -24,6 +25,17 @@ export function loadDefaultEnv(): void {
     dotenv.config({ path: cwdEnv, quiet: true });
   }
   const homeEnv = path.join(getDefaultConfigRoot(), ".env");
+  const inventory = process.env["ISLAND_DEVICE_INVENTORY"];
+  if (inventory) {
+    try {
+      const invEnv = path.join(path.dirname(resolveLocalPath(inventory, "inventory path")), ".env");
+      if (invEnv !== cwdEnv && invEnv !== homeEnv && fs.existsSync(invEnv)) {
+        dotenv.config({ path: invEnv, quiet: true });
+      }
+    } catch (err) {
+      if (!(err instanceof PathAccessError)) throw err;
+    }
+  }
   if (homeEnv !== cwdEnv && fs.existsSync(homeEnv)) {
     dotenv.config({ path: homeEnv, quiet: true });
   }
