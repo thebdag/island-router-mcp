@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+### Fixed
+- Local Grafana stack: Loki 3.4 refused to start because the generated `loki-config.yaml` turned on retention without `compactor.delete_request_store`, so it restarted in a loop and stored no router logs. The config now sets `delete_request_store: filesystem`. Existing installs: run `npx island-router-mcp`, choose "Add or reconfigure Grafana", or add that line under `compactor:` in `~/.island-router/observability/loki-config.yaml` and run `docker compose up -d` there.
+
 ---
 
 ## [0.7.0] — 2026-12-10
