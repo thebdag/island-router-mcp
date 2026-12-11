@@ -107,7 +107,13 @@ export interface ExecAdapter {
   exec(
     command: string,
     args: string[],
-    opts?: { cwd?: string; timeoutMs?: number; env?: NodeJS.ProcessEnv },
+    opts?: {
+      cwd?: string;
+      timeoutMs?: number;
+      env?: NodeJS.ProcessEnv;
+      /** Written to the child's stdin, so secrets never appear in the process list. */
+      input?: string;
+    },
   ): Promise<ExecResult>;
 }
 
@@ -266,12 +272,16 @@ export function createDefaultExecAdapter(): ExecAdapter {
   return {
     async exec(command, args, opts) {
       try {
-        const res = await execFileAsync(command, args, {
+        const pending = execFileAsync(command, args, {
           cwd: opts?.cwd,
           timeout: opts?.timeoutMs ?? 60_000,
           env: opts?.env ?? process.env,
           encoding: "utf8",
         });
+        if (opts?.input !== undefined) {
+          pending.child.stdin?.end(opts.input);
+        }
+        const res = await pending;
         return {
           stdout: res.stdout ?? "",
           stderr: res.stderr ?? "",

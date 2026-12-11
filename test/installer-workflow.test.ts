@@ -286,7 +286,7 @@ describe("guided installer end-to-end workflows", () => {
     expect(res.summary?.grafana?.syslogConfigured).toBe(true);
     expect(syslogSpy).toHaveBeenCalledWith(
       expect.objectContaining({ id: "island-edge-1" }),
-      { serverIp: "192.168.2.50", port: 1514, level: 6, protocol: "udp" },
+      { serverIp: "192.168.2.50", port: 1514, level: 5, protocol: "udp" },
       "RouterPass!1",
     );
 
@@ -667,8 +667,9 @@ describe("guided installer end-to-end workflows", () => {
     expect(h1.logs.join("\n")).not.toContain("No partial configuration changes");
     expect(formatCancelNote()).toContain("Saved router settings");
 
-    // 2. Fresh reset, then cancel at the first router prompt.
-    const h2 = createScriptedPrompts(["fresh_reset", CANCEL]);
+    // 2. Fresh reset (confirmed), then cancel at the first router prompt: the wipe is
+    //    deferred until the new router settings are saved, so nothing was deleted yet.
+    const h2 = createScriptedPrompts(["fresh_reset", true, CANCEL]);
     const r2 = await runInstaller({
       argv: [],
       isTty: true,
@@ -676,7 +677,9 @@ describe("guided installer end-to-end workflows", () => {
       deps: { ...routerDeps, prompts: h2.adapter },
     });
     expect(r2.exitCode).toBe(130);
-    expect(h2.logs[h2.logs.length - 1]).toContain("Cleared devices.json");
+    expect(h2.logs[h2.logs.length - 1]).toContain("Nothing was changed.");
+    expect(fs.existsSync(path.join(configRoot, "devices.json"))).toBe(true);
+    expect(fs.existsSync(path.join(configRoot, ".env"))).toBe(true);
 
     // 3. Cancel at the very first prompt.
     const h3 = createScriptedPrompts([CANCEL]);
@@ -887,6 +890,7 @@ describe("guided installer end-to-end workflows", () => {
     // Fresh reset also clears the keychain entry
     const resetHarness = createScriptedPrompts([
       "fresh_reset",
+      true, // confirm the reset
       "island-edge-1",
       "192.168.2.1",
       "22",

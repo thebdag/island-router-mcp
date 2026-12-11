@@ -84,6 +84,33 @@ export function formatEnvValue(value: string, dialect: EnvDialect = "dotenv"): s
 }
 
 /**
+ * Read one value from a `.env` written with the `compose` dialect, undoing exactly what
+ * `formatEnvValue(value, "compose")` did. Returns `undefined` when the key is absent.
+ */
+export function readComposeEnvValue(envPath: string, key: string): string | undefined {
+  const safePath = resolveLocalPath(envPath, ".env path");
+  if (!fs.existsSync(safePath)) {
+    return undefined;
+  }
+  for (const line of fs.readFileSync(safePath, "utf8").split(/\r?\n/)) {
+    const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(line);
+    if (!match || match[1] !== key) {
+      continue;
+    }
+    const raw = match[2]!.trim();
+    if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+      const escapes: Record<string, string> = { n: "\n", r: "\r" };
+      return raw.slice(1, -1).replace(/\\(.)/g, (_m, ch: string) => escapes[ch] ?? ch);
+    }
+    if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
+      return raw.slice(1, -1);
+    }
+    return raw;
+  }
+  return undefined;
+}
+
+/**
  * Check a configuration directory typed at the prompt. It must be inside the home
  * directory, because island-axi and the MCP server only read config from there.
  * Returns an error message, or `undefined` when the path is fine.
@@ -225,15 +252,19 @@ export function upsertDeviceInventory(
   devicesPath: string,
   device: DeviceConfig,
   platform: NodeJS.Platform = process.platform,
+  options: { replaceId?: string } = {},
 ): DeviceConfig[] {
   const safePath = resolveLocalPath(devicesPath, "devices.json path");
   const clean = sanitizeDeviceEntry(device);
   const existing = readExistingDevices(safePath);
 
   // The router just set up goes first so it becomes the default device.
+  // `replaceId` drops the entry it replaces (a router renamed while updating it).
   const next: DeviceConfig[] = [
     clean,
-    ...existing.filter((item) => item.id !== clean.id).map(sanitizeDeviceEntry),
+    ...existing
+      .filter((item) => item.id !== clean.id && item.id !== options.replaceId)
+      .map(sanitizeDeviceEntry),
   ];
 
   atomicWriteFileSync(safePath, `${JSON.stringify(next, null, 2)}\n`, { platform });

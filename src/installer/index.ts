@@ -38,10 +38,12 @@ import { redactSecrets, runRouterStep } from "./steps/router.js";
 import {
   detectExistingConfig,
   ensureConfigRoot,
+  readComposeEnvValue,
   resetConfigRoot,
   upsertDeviceInventory,
   upsertEnvFile,
   validateConfigRootInput,
+  type ExistingConfigState,
 } from "./steps/storage.js";
 import {
   detectTerminalCapabilities,
@@ -83,6 +85,52 @@ let externalActionStarted = false;
 function recordChange(what: string, external = false): void {
   changesThisRun.push(what);
   if (external) externalActionStarted = true;
+}
+
+/**
+ * Clear the previous install for a Fresh reset. Runs only once the new router settings are
+ * ready to save, so cancelling earlier in the wizard leaves everything as it was.
+ * Returns the old Grafana admin password: the kept Grafana data volume still expects it.
+ */
+async function runFreshReset(
+  deps: InstallerDeps,
+  existing: ExistingConfigState,
+  configRoot: string,
+): Promise<string | undefined> {
+  const { prompts, platform } = deps;
+  const previousGrafanaPassword = readComposeEnvValue(
+    path.join(existing.observabilityDir, ".env"),
+    "GRAFANA_ADMIN_PASSWORD",
+  );
+
+  if (fs.existsSync(path.join(existing.observabilityDir, "docker-compose.yml"))) {
+    const spin = prompts.spinner();
+    spin.start("Stopping the Grafana containers (docker compose down; stored data is kept)...");
+    const res = await deps.exec.exec("docker", ["compose", "down"], {
+      cwd: existing.observabilityDir,
+      timeoutMs: 120_000,
+    });
+    if (res.exitCode === 0) {
+      spin.stop("Grafana containers stopped", "pass");
+      recordChange("Stopped the Grafana containers", true);
+    } else {
+      const detail = (res.stderr.trim() || res.stdout.trim()).split(/\r?\n/)[0] || `exit code ${res.exitCode}`;
+      spin.stop(`Could not stop the Grafana containers: ${detail}`, "warn");
+      prompts.warn("If they are still running, stop them with: docker compose -p observability down");
+    }
+  }
+
+  const previousDeviceId = readEnvFile(existing.envPath)["ISLAND_DEVICE_ID"];
+  await forgetRouterPasswords(deps.secrets, [
+    ...existing.existingDevices.map((d) => d.id),
+    ...(previousDeviceId ? [previousDeviceId] : []),
+  ]);
+  resetConfigRoot(configRoot);
+  ensureConfigRoot(configRoot, platform);
+  recordChange(
+    `Cleared devices.json, .env and observability/ in ${configRoot} and removed any saved router passwords`,
+  );
+  return previousGrafanaPassword;
 }
 
 /** Plain-language note about what a cancelled run did and did not change. */
@@ -251,7 +299,7 @@ export async function runInstaller(
     const existing = detectExistingConfig(configRoot);
     let mode: ReRunMode | "first_run" = "first_run";
 
-    if (existing.exists) {
+    while (existing.exists) {
       mode = unwrapPrompt(
         prompts,
         await prompts.select<ReRunMode>({
@@ -281,17 +329,18 @@ export async function runInstaller(
         }),
       );
 
-      if (mode === "fresh_reset") {
-        const previousDeviceId = readEnvFile(existing.envPath)["ISLAND_DEVICE_ID"];
-        await forgetRouterPasswords(deps.secrets, [
-          ...existing.existingDevices.map((d) => d.id),
-          ...(previousDeviceId ? [previousDeviceId] : []),
-        ]);
-        resetConfigRoot(configRoot);
-        ensureConfigRoot(configRoot, platform);
-        recordChange(
-          `Cleared devices.json, .env and observability/ in ${configRoot} and removed any saved router passwords`,
-        );
+      if (mode !== "fresh_reset") {
+        break;
+      }
+      const confirmed = unwrapPrompt(
+        prompts,
+        await prompts.confirm({
+          message: `Fresh reset deletes devices.json, .env and observability/ in ${configRoot}, stops the Grafana containers (their stored logs and dashboards are kept), and removes saved router passwords from the keychain. Nothing is deleted until the new router settings are saved. Continue?`,
+          initialValue: false,
+        }),
+      );
+      if (confirmed) {
+        break;
       }
     }
 
@@ -348,6 +397,7 @@ export async function runInstaller(
     let routerFirmware: string | undefined;
     let routerHostname: string | undefined;
     let passwordStore: string | undefined;
+    let previousGrafanaPassword: string | undefined;
 
     if (runRouter) {
       currentStep += 1;
@@ -365,11 +415,27 @@ export async function runInstaller(
       routerFirmware = routerResult.versionInfo?.firmware || undefined;
       routerHostname = routerResult.versionInfo?.hostname || undefined;
 
+      if (mode === "fresh_reset") {
+        previousGrafanaPassword = await runFreshReset(deps, existing, configRoot);
+      }
+
       // REQ-011: Persist devices.json (zero password fields) and 0600 .env.
+      // "Update router credentials" edits the existing router, so a new name replaces the old entry.
+      const renamedFrom =
+        mode === "update_router" &&
+        existing.existingDevices[0] &&
+        existing.existingDevices[0].id !== routerResult.device.id
+          ? existing.existingDevices[0].id
+          : undefined;
+      upsertDeviceInventory(devicesPath, routerResult.device, platform, {
+        replaceId: renamedFrom,
+      });
       // Record each write as soon as it lands: a Ctrl+C during the next await
       // must still list it in the cancel note.
-      upsertDeviceInventory(devicesPath, routerResult.device, platform);
       recordChange(`Saved router settings to ${devicesPath}`);
+      if (renamedFrom) {
+        await forgetRouterPasswords(deps.secrets, [renamedFrom]);
+      }
       const envUpdates: Record<string, string | null | undefined> = {
         ISLAND_DEVICE_INVENTORY: devicesPath,
         ISLAND_DEVICE_ID: routerResult.device.id,
@@ -411,11 +477,9 @@ export async function runInstaller(
           `island-axi reads ~/.island-router unless told otherwise. Before using it in a terminal, run: export ISLAND_DEVICE_INVENTORY='${devicesPath}'  (PowerShell: $env:ISLAND_DEVICE_INVENTORY='${devicesPath}'). AI hosts set up here already use this path.`,
         );
       }
-      const previousDefault = mode === "fresh_reset" ? undefined : existing.existingDevices[0];
-      if (previousDefault && previousDefault.id !== routerResult.device.id) {
-        prompts.info(
-          `'${routerResult.device.id}' is now the default router. The old entry '${previousDefault.id}' is still in ${devicesPath}; delete it there if you no longer need it.`,
-        );
+      if (renamedFrom) {
+        prompts.info(`Renamed router '${renamedFrom}' to '${routerResult.device.id}'.`);
+        recordChange(`Renamed router '${renamedFrom}' to '${routerResult.device.id}'`);
       }
     }
 
@@ -449,6 +513,7 @@ export async function runInstaller(
         routerPassword,
         routerVerified,
         routerHostname,
+        previousGrafanaPassword,
         onChange: recordChange,
         healthTimeoutMs: options.healthTimeoutMs,
         healthPollIntervalMs: options.healthPollIntervalMs,

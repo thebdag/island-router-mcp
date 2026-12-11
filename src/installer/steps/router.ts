@@ -122,6 +122,11 @@ export function redactSecrets(text: string, secrets: Array<string | undefined>):
   return out;
 }
 
+/** Pull the `SHA256:...` fingerprint out of an islandSsh host-key error message. */
+export function extractHostKeyFingerprint(message: string): string | undefined {
+  return /Received fingerprint: (SHA256:[A-Za-z0-9+/]+=*)/.exec(message)?.[1];
+}
+
 export function isAuthFailureMessage(message: string): boolean {
   return /auth|authentication|permission denied|publickey|password|rate.?limit/i.test(message);
 }
@@ -343,6 +348,8 @@ export async function runRouterStep(
         spin.stop(`SSH connection check failed: ${safeMessage}`, "fail");
 
         const kind = classifySshFailure(safeMessage, device.authMethod);
+        const offeredFingerprint =
+          kind === "host_key_unknown" ? extractHostKeyFingerprint(safeMessage) : undefined;
         let defaultAction: "retry" | "reenter" = "retry";
         if (kind === "auth" || kind === "key_rejected") {
           lastAuthFailureAt = deps.now().getTime();
@@ -351,7 +358,7 @@ export async function runRouterStep(
         switch (kind) {
           case "host_key_unknown":
             prompts.warn(
-              `The router's SSH host key is not trusted on this computer yet. In another terminal run \`ssh -p ${device.port} ${device.username}@${device.host}\`, check the fingerprint matches the one above, answer "yes", then press Ctrl+C. Or run: ssh-keyscan -p ${device.port} ${device.host} >> ~/.ssh/known_hosts. Then choose "Retry".`,
+              `The router's SSH host key is not trusted on this computer yet.${offeredFingerprint ? ` If you are on your own network and this is your Island Router, choose "Trust this router's key" below.` : ""} Or, in another terminal, run \`ssh -p ${device.port} ${device.username}@${device.host}\`, check the fingerprint matches the one above, answer "yes", press Ctrl+C, then choose "Retry".`,
             );
             break;
           case "host_key_mismatch":
@@ -399,23 +406,53 @@ export async function runRouterStep(
             );
         }
 
-        const action = unwrapPrompt(
-          prompts,
-          await prompts.select<"retry" | "reenter" | "save_unverified">({
-            message: "How would you like to proceed?",
-            initialValue: defaultAction,
-            options: [
-              { value: "retry", label: "Retry SSH connection" },
-              { value: "reenter", label: "Re-enter router host or credentials" },
-              {
-                value: "save_unverified",
-                label: "Save anyway (unverified)",
-                hint: "Writes config now so you can connect later",
-              },
-            ],
-          }),
-        );
+        let action: "retry" | "reenter" | "save_unverified" | "trust";
+        while (true) {
+          action = unwrapPrompt(
+            prompts,
+            await prompts.select<"retry" | "reenter" | "save_unverified" | "trust">({
+              message: "How would you like to proceed?",
+              initialValue: defaultAction,
+              options: [
+                ...(offeredFingerprint
+                  ? [
+                      {
+                        value: "trust" as const,
+                        label: "Trust this router's key and save it",
+                        hint: offeredFingerprint,
+                      },
+                    ]
+                  : []),
+                { value: "retry", label: "Retry SSH connection" },
+                { value: "reenter", label: "Re-enter router host or credentials" },
+                {
+                  value: "save_unverified",
+                  label: "Save anyway (unverified)",
+                  hint: "Writes config now so you can connect later",
+                },
+              ],
+            }),
+          );
+          if (action !== "trust" || !offeredFingerprint) {
+            break;
+          }
+          const trusted = unwrapPrompt(
+            prompts,
+            await prompts.confirm({
+              message: `Trust ${offeredFingerprint} for ${device.host}:${device.port}? Only say yes on your own network, for your own router. It is saved in devices.json, and any other key for this router will be refused.`,
+              initialValue: false,
+            }),
+          );
+          if (trusted) {
+            break;
+          }
+        }
 
+        if (action === "trust" && offeredFingerprint) {
+          device.hostKeyFingerprint = offeredFingerprint;
+          prompts.info(`Pinned ${offeredFingerprint} for ${device.host}:${device.port}. Retrying...`);
+          continue;
+        }
         if (action === "retry") {
           continue;
         }
