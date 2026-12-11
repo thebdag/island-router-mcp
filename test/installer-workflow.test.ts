@@ -4,14 +4,16 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runInstaller } from "../src/installer/index.js";
+import { formatCancelNote, formatNonTtyError, runInstaller } from "../src/installer/index.js";
 import type {
   ExecAdapter,
   FetchAdapter,
+  InstallerDeps,
   PromptAdapter,
   RouterAdapter,
 } from "../src/installer/prompts.js";
 import {
+  runRouterStep,
   validatePortInput,
   validatePrivateKeyPathInput,
   validateRouterHostInput,
@@ -126,7 +128,7 @@ describe("guided installer end-to-end workflows", () => {
 
     const execSpy = vi.fn();
     const syslogSpy = vi.fn();
-    const hooksSpy = vi.fn();
+    const hooksSpy = vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] }));
     const router: RouterAdapter = {
       testConnection: vi.fn().mockResolvedValue({
         firmware: "4.1",
@@ -251,7 +253,7 @@ describe("guided installer end-to-end workflows", () => {
           }),
           configureSyslog: syslogSpy,
         },
-        axiHooks: { installHooks: vi.fn() },
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
         homeDir: tempHome,
         caps: { isColor: false, isUnicode: true, columns: 100 },
         sleep: async () => {},
@@ -308,6 +310,108 @@ describe("guided installer end-to-end workflows", () => {
     expect(harness.logs.join("\n")).not.toContain(sentinel);
   });
 
+  describe("honest local Grafana summary (F14)", () => {
+    const runLocalGrafana = async (opts: {
+      fetchStatus: number;
+      composeUpExit: number;
+      syslogResult?: unknown;
+    }) => {
+      const harness = createScriptedPrompts([
+        "island-edge-1",
+        "192.168.2.1",
+        "22",
+        "admin",
+        "password",
+        "RouterPass1",
+        "Primary",
+        [],
+        false,
+        true,
+        "local",
+        false,
+        "",
+        false,
+        "generate",
+        "192.168.2.50",
+        true,
+      ]);
+      const exec = vi.fn(async (_cmd: string, args: string[]) => {
+        const isUp = args[0] === "compose" && args[1] === "up";
+        return { stdout: "", stderr: isUp ? "boom" : "", exitCode: isUp ? opts.composeUpExit : 0 };
+      });
+      const res = await runInstaller({
+        argv: [],
+        isTty: true,
+        configRoot: path.join(tempHome, ".island-router"),
+        healthTimeoutMs: 10,
+        healthPollIntervalMs: 5,
+        deps: {
+          prompts: harness.adapter,
+          exec: { exec },
+          fetch: vi.fn().mockResolvedValue({
+            ok: opts.fetchStatus === 200,
+            status: opts.fetchStatus,
+            text: async () => "",
+          }),
+          router: {
+            testConnection: vi.fn().mockResolvedValue({
+              firmware: "4.1",
+              model: "",
+              serialNumber: "",
+              uptime: "",
+              buildDate: "",
+              hostname: "Router",
+              raw: "",
+            }),
+            configureSyslog: vi.fn().mockResolvedValue(
+              opts.syslogResult ?? {
+                level: 6,
+                verified_config: { server: "192.168.2.50:1514" },
+              },
+            ),
+          },
+          axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
+          homeDir: tempHome,
+          caps: { isColor: false, isUnicode: true, columns: 100 },
+          sleep: async () => {},
+        },
+      });
+      return { res, harness };
+    };
+
+    it("does not claim Running when the health probes fail", async () => {
+      const { res, harness } = await runLocalGrafana({ fetchStatus: 503, composeUpExit: 0 });
+      expect(res.exitCode).toBe(0);
+      expect(res.summary?.grafana?.healthy).toBe(false);
+      const out = harness.logs.join("\n");
+      expect(out).toContain("health checks still pending");
+      expect(out).toContain("docker compose ps");
+      expect(out).not.toContain("Running at");
+      // The card wraps long paths, so check the path itself rather than the whole phrase.
+      expect(out).toContain(path.join(tempHome, ".island-router", "observability", ".env"));
+      expect(out).not.toContain("(password in .env)");
+    });
+
+    it("names the real reason when docker compose up fails", async () => {
+      const { res, harness } = await runLocalGrafana({ fetchStatus: 200, composeUpExit: 1 });
+      expect(res.summary?.grafana?.scaffoldReason).toBe("compose-failed");
+      const out = harness.logs.join("\n");
+      expect(out).toContain("docker compose up failed");
+      expect(out).not.toContain("Docker not running");
+    });
+
+    it("warns when show syslog does not list a server after the push", async () => {
+      const { res, harness } = await runLocalGrafana({
+        fetchStatus: 200,
+        composeUpExit: 0,
+        syslogResult: { level: 6, verified_config: { server: null } },
+      });
+      expect(res.summary?.grafana?.syslogConfigured).toBe(true);
+      expect(res.summary?.grafana?.healthy).toBe(true);
+      expect(harness.spinnerEvents.some((e) => e.startsWith("stop:warn:") && e.includes("did not list a server"))).toBe(true);
+    });
+  });
+
   it("degrades gracefully when Docker is unavailable during local Grafana setup (REQ-ERR-003)", async () => {
     const harness = createScriptedPrompts([
       "island-edge-1",
@@ -355,7 +459,7 @@ describe("guided installer end-to-end workflows", () => {
           }),
           configureSyslog: syslogSpy,
         },
-        axiHooks: { installHooks: vi.fn() },
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
         homeDir: tempHome,
         caps: { isColor: false, isUnicode: true, columns: 100 },
       },
@@ -399,7 +503,7 @@ describe("guided installer end-to-end workflows", () => {
             .mockRejectedValue(new Error(`All configured authentication methods failed (${secret})`)),
           configureSyslog: vi.fn(),
         },
-        axiHooks: { installHooks: vi.fn() },
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
         homeDir: tempHome,
         caps: { isColor: false, isUnicode: true, columns: 100 },
       },
@@ -455,7 +559,7 @@ describe("guided installer end-to-end workflows", () => {
           }),
           configureSyslog: syslogSpy,
         },
-        axiHooks: { installHooks: vi.fn() },
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
         homeDir: tempHome,
         caps: { isColor: false, isUnicode: true, columns: 100 },
       },
@@ -516,7 +620,7 @@ describe("guided installer end-to-end workflows", () => {
           }),
           configureSyslog: vi.fn(),
         },
-        axiHooks: { installHooks: vi.fn() },
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
         homeDir: tempHome,
         caps: { isColor: false, isUnicode: true, columns: 100 },
         sleep: async () => {},
@@ -547,6 +651,75 @@ describe("guided installer end-to-end workflows", () => {
     expect(res.cancelled).toBe(true);
     expect(fs.existsSync(path.join(configRoot, "devices.json"))).toBe(false);
     expect(fs.existsSync(path.join(configRoot, ".env"))).toBe(false);
+  });
+
+  it("lists what was already changed when cancelled, and says so when nothing was (F8)", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const routerDeps = {
+      router: {
+        testConnection: vi.fn().mockResolvedValue({
+          firmware: "4.1",
+          model: "",
+          serialNumber: "",
+          uptime: "",
+          buildDate: "",
+          hostname: "Router",
+          raw: "",
+        }),
+        configureSyslog: vi.fn(),
+      },
+      axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
+      homeDir: tempHome,
+      caps: { isColor: false, isUnicode: true, columns: 100 },
+    };
+
+    // 1. Cancel at the AI-host multiselect, after the router settings were saved.
+    const h1 = createScriptedPrompts([
+      "island-edge-1",
+      "192.168.2.1",
+      "22",
+      "admin",
+      "password",
+      "Pass!1",
+      "Primary",
+      CANCEL,
+    ]);
+    const r1 = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot,
+      deps: { ...routerDeps, prompts: h1.adapter },
+    });
+    expect(r1.exitCode).toBe(130);
+    const note1 = h1.logs[h1.logs.length - 1]!;
+    expect(note1).toContain("These changes were already made");
+    expect(note1).toContain("Saved router settings to");
+    expect(h1.logs.join("\n")).not.toContain("Nothing was changed");
+    expect(h1.logs.join("\n")).not.toContain("No partial configuration changes");
+    expect(formatCancelNote()).toContain("Saved router settings");
+
+    // 2. Fresh reset, then cancel at the first router prompt.
+    const h2 = createScriptedPrompts(["fresh_reset", CANCEL]);
+    const r2 = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot,
+      deps: { ...routerDeps, prompts: h2.adapter },
+    });
+    expect(r2.exitCode).toBe(130);
+    expect(h2.logs[h2.logs.length - 1]).toContain("Cleared devices.json");
+
+    // 3. Cancel at the very first prompt.
+    const h3 = createScriptedPrompts([CANCEL]);
+    const r3 = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot: path.join(tempHome, "other-root"),
+      deps: { ...routerDeps, prompts: h3.adapter },
+    });
+    expect(r3.exitCode).toBe(130);
+    expect(h3.logs[h3.logs.length - 1]).toContain("Nothing was changed.");
+    expect(formatCancelNote()).toBe("Setup cancelled. Nothing was changed.");
   });
 
   it("detects existing configuration on re-run and updates idempotently (REQ-NFR-002)", async () => {
@@ -583,7 +756,7 @@ describe("guided installer end-to-end workflows", () => {
       deps: {
         prompts: firstHarness.adapter,
         router: mockRouter,
-        axiHooks: { installHooks: vi.fn() },
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
         homeDir: tempHome,
         caps: { isColor: false, isUnicode: true, columns: 100 },
       },
@@ -609,7 +782,7 @@ describe("guided installer end-to-end workflows", () => {
       deps: {
         prompts: secondHarness.adapter,
         router: mockRouter,
-        axiHooks: { installHooks: vi.fn() },
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
         homeDir: tempHome,
         caps: { isColor: false, isUnicode: true, columns: 100 },
       },
@@ -627,6 +800,38 @@ describe("guided installer end-to-end workflows", () => {
     expect(envLines.filter((l) => l.startsWith("ROUTER_PASS="))).toEqual([
       "ROUTER_PASS='SecondPass!2'",
     ]);
+  });
+
+  it("does not call the router 'Saved (unverified)' when the router step was skipped (F14)", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    fs.mkdirSync(configRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(configRoot, "devices.json"),
+      JSON.stringify([
+        { id: "island-edge-1", host: "192.168.2.1", port: 22, username: "admin", authMethod: "password" },
+      ]),
+    );
+    const testConnection = vi.fn();
+    const harness = createScriptedPrompts(["rewire_clients", [], false]);
+    const res = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot,
+      deps: {
+        prompts: harness.adapter,
+        router: { testConnection, configureSyslog: vi.fn() },
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
+        homeDir: tempHome,
+        caps: { isColor: false, isUnicode: true, columns: 100 },
+      },
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(testConnection).not.toHaveBeenCalled();
+    expect(res.summary?.router?.verified).toBeUndefined();
+    const out = harness.logs.join("\n");
+    expect(out).toContain("not re-checked this run");
+    expect(out).not.toContain("Saved (unverified)");
   });
 
   it("stores the router password in the OS keychain, migrates old .env passwords, and lets re-runs keep it", async () => {
@@ -656,7 +861,7 @@ describe("guided installer end-to-end workflows", () => {
     };
     const baseDeps = {
       router: mockRouter,
-      axiHooks: { installHooks: vi.fn() },
+      axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
       homeDir: tempHome,
       caps: { isColor: false, isUnicode: true, columns: 100 },
       secrets,
@@ -721,6 +926,238 @@ describe("guided installer end-to-end workflows", () => {
     });
     expect(reset.exitCode).toBe(0);
     expect(keychain.size).toBe(0);
+  });
+
+  it("tells the operator how to point island-axi at a custom config directory", async () => {
+    const harness = createScriptedPrompts([
+      "island-edge-1",
+      "192.168.2.1",
+      "22",
+      "admin",
+      "password",
+      "Pass!1",
+      "Primary",
+      [],
+      false,
+      false,
+    ]);
+    const customRoot = path.join(tempHome, "custom");
+    const res = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot: customRoot,
+      deps: {
+        prompts: harness.adapter,
+        router: {
+          testConnection: vi.fn().mockResolvedValue({
+            firmware: "4.1",
+            model: "",
+            serialNumber: "",
+            uptime: "",
+            buildDate: "",
+            hostname: "Router",
+            raw: "",
+          }),
+          configureSyslog: vi.fn(),
+        },
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
+        homeDir: tempHome,
+        platform: "linux",
+        caps: { isColor: false, isUnicode: true, columns: 100 },
+      },
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(res.summary?.nextCommands[0]).toMatch(/^export ISLAND_DEVICE_INVENTORY=/);
+    expect(res.summary?.nextCommands[0]).toContain(path.join(customRoot, "devices.json"));
+    expect(harness.logs.join("\n")).toContain("island-axi reads ~/.island-router unless told otherwise");
+  });
+
+  it("prints island-axi commands that work for both npx and global installs (F7)", async () => {
+    const NPX_ENTRY = "/home/op/.npm/_npx/abc/node_modules/island-router-mcp/build/server.js";
+    const GLOBAL_ENTRY = "/opt/island-router-mcp/build/server.js";
+
+    const run = async (serverEntrypoint: string, npx: boolean) => {
+      const harness = createScriptedPrompts([
+        "island-edge-1",
+        "192.168.2.1",
+        "22",
+        "admin",
+        "password",
+        "Pass!1",
+        "Primary",
+        [],
+        // hooks confirm is skipped under npx
+        ...(npx ? [] : [false]),
+        false,
+      ]);
+      return runInstaller({
+        argv: [],
+        isTty: true,
+        configRoot: path.join(tempHome, ".island-router"),
+        deps: {
+          prompts: harness.adapter,
+          router: {
+            testConnection: vi.fn().mockResolvedValue({
+              firmware: "4.1",
+              model: "",
+              serialNumber: "",
+              uptime: "",
+              buildDate: "",
+              hostname: "Router",
+              raw: "",
+            }),
+            configureSyslog: vi.fn(),
+          },
+          axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
+          homeDir: tempHome,
+          caps: { isColor: false, isUnicode: true, columns: 100 },
+          serverEntrypoint,
+        },
+      });
+    };
+
+    const viaNpx = await run(NPX_ENTRY, true);
+    expect(viaNpx.exitCode).toBe(0);
+    expect(viaNpx.summary?.nextCommands).toContain("npx -y -p island-router-mcp island-axi status");
+
+    fs.rmSync(path.join(tempHome, ".island-router"), { recursive: true, force: true });
+    const viaGlobal = await run(GLOBAL_ENTRY, false);
+    expect(viaGlobal.exitCode).toBe(0);
+    expect(viaGlobal.summary?.nextCommands).toContain("island-axi status");
+
+    expect(formatNonTtyError("/x/_npx/y/build/server.js")).toContain(
+      "npx -y -p island-router-mcp island-axi status",
+    );
+    expect(formatNonTtyError("/opt/island-router-mcp/build/server.js")).toContain("  island-axi status");
+  });
+
+  it("warns when ROUTER_PASS in the shell would override the keychain password (F17)", async () => {
+    const keychain = new Map<string, string>();
+    const secrets = {
+      label: "Test Keychain",
+      get: async (a: string) => keychain.get(a),
+      set: async (a: string, s: string) => {
+        keychain.set(a, s);
+      },
+      delete: async (a: string) => {
+        keychain.delete(a);
+      },
+    };
+    const harness = createScriptedPrompts([
+      "island-edge-1",
+      "192.168.2.1",
+      "22",
+      "admin",
+      "password",
+      "Pass!1",
+      "Primary",
+      [],
+      false,
+      false,
+    ]);
+    const res = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot: path.join(tempHome, ".island-router"),
+      deps: {
+        prompts: harness.adapter,
+        router: {
+          testConnection: vi.fn().mockResolvedValue({
+            firmware: "4.1",
+            model: "",
+            serialNumber: "",
+            uptime: "",
+            buildDate: "",
+            hostname: "Router",
+            raw: "",
+          }),
+          configureSyslog: vi.fn(),
+        },
+        axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
+        homeDir: tempHome,
+        caps: { isColor: false, isUnicode: true, columns: 100 },
+        env: { ROUTER_PASS: "stale" },
+        secrets,
+      },
+    });
+
+    expect(res.exitCode).toBe(0);
+    expect(keychain.get("router:island-edge-1")).toBe("Pass!1");
+    const out = harness.logs.join("\n");
+    expect(out).toContain("ROUTER_PASS is set in this shell");
+    expect(out).not.toContain("stale");
+  });
+
+  it("keeps a pinned host key fingerprint only while the router address is unchanged", async () => {
+    const versionInfo = {
+      firmware: "4.1",
+      model: "",
+      serialNumber: "",
+      uptime: "",
+      buildDate: "",
+      hostname: "Router",
+      raw: "",
+    };
+    const existing = {
+      id: "island-edge-1",
+      host: "192.168.2.1",
+      port: 22,
+      username: "admin",
+      authMethod: "password" as const,
+      hostKeyFingerprint: "SHA256:abc",
+    };
+
+    const runWith = async (host: string) => {
+      const harness = createScriptedPrompts([
+        "island-edge-1",
+        host,
+        "22",
+        "admin",
+        "password",
+        "Pass!1",
+        "Primary",
+      ]);
+      const testConnection = vi.fn().mockResolvedValue(versionInfo);
+      const res = await runRouterStep(
+        {
+          prompts: harness.adapter,
+          router: { testConnection, configureSyslog: vi.fn() },
+          secrets: undefined,
+        } as unknown as InstallerDeps,
+        existing,
+      );
+      return { res, testConnection };
+    };
+
+    const same = await runWith("192.168.2.1");
+    expect(same.res.device.hostKeyFingerprint).toBe("SHA256:abc");
+    expect(same.testConnection.mock.calls[0]![0].hostKeyFingerprint).toBe("SHA256:abc");
+
+    const moved = await runWith("192.168.9.1");
+    expect(moved.res.device.hostKeyFingerprint).toBeUndefined();
+    expect(moved.testConnection.mock.calls[0]![0].hostKeyFingerprint).toBeUndefined();
+  });
+
+  it("fails loudly on unknown CLI flags and still accepts --version (F16)", async () => {
+    const errChunks: string[] = [];
+    const bogus = await runInstaller({
+      argv: ["--bogus"],
+      isTty: true,
+      stderr: (c) => errChunks.push(c),
+    });
+    expect(bogus.exitCode).toBe(2);
+    expect(errChunks.join("")).toContain("Unknown option: --bogus");
+    expect(errChunks.join("")).toContain("npx island-router-mcp --help");
+
+    const outChunks: string[] = [];
+    const version = await runInstaller({
+      argv: ["--version"],
+      isTty: true,
+      stdout: (c) => outChunks.push(c),
+    });
+    expect(version.exitCode).toBe(0);
+    expect(outChunks.join("")).toMatch(/\d+\.\d+\.\d+/);
   });
 
   it("supports non-TTY --help / --version (exit 0) and fast-fails piped stdin with exit 2 (REQ-NFR-001, REQ-NFR-004, REQ-ERR-001)", async () => {

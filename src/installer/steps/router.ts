@@ -9,6 +9,7 @@ import { readRouterPassword } from "../../credentialStore.js";
 import type { DeviceConfig } from "../../islandSsh.js";
 import type { VersionInfo } from "../../parsers/system.js";
 import { PathAccessError, resolveLocalPath } from "../../safePath.js";
+import { axiCommand } from "../axiCommand.js";
 import { unwrapPrompt, type InstallerDeps } from "../prompts.js";
 
 export interface RouterStepResult {
@@ -125,6 +126,36 @@ export function isAuthFailureMessage(message: string): boolean {
   return /auth|authentication|permission denied|publickey|password|rate.?limit/i.test(message);
 }
 
+export type SshFailureKind =
+  | "host_key_unknown"
+  | "host_key_mismatch"
+  | "key_file_missing"
+  | "key_encrypted"
+  | "key_unreadable"
+  | "key_rejected"
+  | "auth"
+  | "unreachable";
+
+/** Island Router refuses new SSH logins for this long after a failed login. */
+const LOGIN_COOLDOWN_MS = 60_000;
+
+/**
+ * Sort an SSH connection error into the cause the operator can act on. The patterns match
+ * the real messages from `verifyHostKey` (src/islandSsh.ts), Node's file errors, and ssh2.
+ */
+export function classifySshFailure(
+  message: string,
+  authMethod: "password" | "key",
+): SshFailureKind {
+  if (/host key not found|host key verification failed/i.test(message)) return "host_key_unknown";
+  if (/host key (?:fingerprint )?mismatch|@revoked/i.test(message)) return "host_key_mismatch";
+  if (/ENOENT|no such file/i.test(message)) return "key_file_missing";
+  if (/passphrase|encrypted private/i.test(message)) return "key_encrypted";
+  if (/cannot parse privatekey|unsupported key format/i.test(message)) return "key_unreadable";
+  if (isAuthFailureMessage(message)) return authMethod === "key" ? "key_rejected" : "auth";
+  return "unreachable";
+}
+
 /** Run the interactive router credential entry and live SSH verification step. */
 export async function runRouterStep(
   deps: InstallerDeps,
@@ -139,6 +170,8 @@ export async function runRouterStep(
   let defaultAuth: "password" | "key" = existingDevice?.authMethod ?? "password";
   let defaultKeyPath = existingDevice?.privateKeyPath ?? "~/.ssh/id_ed25519";
   let defaultDescription = existingDevice?.description ?? "Primary Island Router";
+  // When Island Router last rejected a login; it ignores new logins for 60 s afterwards.
+  let lastAuthFailureAt: number | undefined;
 
   while (true) {
     const id = unwrapPrompt(
@@ -195,7 +228,7 @@ export async function runRouterStep(
           {
             value: "password",
             label: "Password",
-            hint: "Stored safely single-quoted in 0600 .env",
+            hint: "Saved in your OS keychain (or a private 0600 .env if there is none)",
           },
           {
             value: "key",
@@ -257,6 +290,15 @@ export async function runRouterStep(
       ...(description ? { description } : {}),
     };
 
+    // Keep a pinned host key fingerprint while the router address is unchanged.
+    if (
+      existingDevice?.hostKeyFingerprint &&
+      existingDevice.host === host &&
+      existingDevice.port === port
+    ) {
+      device.hostKeyFingerprint = existingDevice.hostKeyFingerprint;
+    }
+
     // Remember answers if operator chooses re-enter
     defaultId = id;
     defaultHost = host;
@@ -268,6 +310,16 @@ export async function runRouterStep(
 
     // Live SSH connectivity check loop (retry / re-enter / save unverified)
     while (true) {
+      if (lastAuthFailureAt !== undefined) {
+        const remaining = LOGIN_COOLDOWN_MS - (deps.now().getTime() - lastAuthFailureAt);
+        if (remaining > 0) {
+          const wait = prompts.spinner();
+          wait.start(`Waiting ${Math.ceil(remaining / 1000)} s for the router's login cooldown...`);
+          await deps.sleep(remaining);
+          wait.stop("Login cooldown finished", "pass");
+        }
+      }
+
       const spin = prompts.spinner();
       spin.start(`Connecting to ${device.host}:${device.port} via SSH (show version)...`);
 
@@ -290,29 +342,68 @@ export async function runRouterStep(
         const safeMessage = redactSecrets(rawMessage, [password]);
         spin.stop(`SSH connection check failed: ${safeMessage}`, "fail");
 
-        const authFailed = isAuthFailureMessage(safeMessage);
-        const keyRejected = authFailed && device.authMethod === "key";
-        if (keyRejected) {
-          prompts.warn(
-            "The router rejected your SSH key. Usually this means the router does not have your public key yet. Choose \"Re-enter\" and pick Password instead (it is saved securely in your OS keychain). Island Router waits 60 seconds after a failed login before it accepts another.",
-          );
-          // Steer the re-entry form toward password login.
-          defaultAuth = "password";
-        } else if (authFailed) {
-          prompts.warn(
-            "Authentication failed. Island Router enforces a 60-second SSH rate-limit cooldown after failed logins. Also verify special characters (!, @, ^, &) in your password.",
-          );
-        } else {
-          prompts.warn(
-            `Could not reach ${device.host}:${device.port}. Verify the router IP, SSH port, and LAN reachability.`,
-          );
+        const kind = classifySshFailure(safeMessage, device.authMethod);
+        let defaultAction: "retry" | "reenter" = "retry";
+        if (kind === "auth" || kind === "key_rejected") {
+          lastAuthFailureAt = deps.now().getTime();
+        }
+
+        switch (kind) {
+          case "host_key_unknown":
+            prompts.warn(
+              `The router's SSH host key is not trusted on this computer yet. In another terminal run \`ssh -p ${device.port} ${device.username}@${device.host}\`, check the fingerprint matches the one above, answer "yes", then press Ctrl+C. Or run: ssh-keyscan -p ${device.port} ${device.host} >> ~/.ssh/known_hosts. Then choose "Retry".`,
+            );
+            break;
+          case "host_key_mismatch":
+            prompts.warn(
+              "The router's SSH host key changed since you last connected. This can mean someone is intercepting the connection. Do not continue unless you reset or replaced the router; the message above shows how to update known_hosts.",
+            );
+            defaultAction = "reenter";
+            break;
+          case "key_file_missing":
+            prompts.warn(
+              `No SSH key file at ${device.privateKeyPath}. Choose "Re-enter" and fix the path, or pick Password.`,
+            );
+            defaultAction = "reenter";
+            break;
+          case "key_encrypted":
+            prompts.warn(
+              'This SSH key has a passphrase. island-router-mcp cannot use passphrase-protected keys. Choose "Re-enter" and pick Password, or use a key without a passphrase.',
+            );
+            defaultAction = "reenter";
+            defaultAuth = "password";
+            break;
+          case "key_unreadable":
+            prompts.warn(
+              "Could not read this SSH key (unsupported format). Use an OpenSSH or PEM private key, or choose Password.",
+            );
+            defaultAction = "reenter";
+            break;
+          case "key_rejected":
+            prompts.warn(
+              "The router rejected your SSH key. Usually this means the router does not have your public key yet. Choose \"Re-enter\" and pick Password instead (it is saved securely in your OS keychain). Island Router waits 60 seconds after a failed login before it accepts another.",
+            );
+            // Steer the re-entry form toward password login.
+            defaultAuth = "password";
+            defaultAction = "reenter";
+            break;
+          case "auth":
+            prompts.warn(
+              "Authentication failed. Island Router enforces a 60-second SSH rate-limit cooldown after failed logins. Also verify special characters (!, @, ^, &) in your password.",
+            );
+            defaultAction = "reenter";
+            break;
+          default:
+            prompts.warn(
+              `Could not reach ${device.host}:${device.port}. Verify the router IP, SSH port, and LAN reachability.`,
+            );
         }
 
         const action = unwrapPrompt(
           prompts,
           await prompts.select<"retry" | "reenter" | "save_unverified">({
             message: "How would you like to proceed?",
-            initialValue: keyRejected ? "reenter" : "retry",
+            initialValue: defaultAction,
             options: [
               { value: "retry", label: "Retry SSH connection" },
               { value: "reenter", label: "Re-enter router host or credentials" },
@@ -333,7 +424,7 @@ export async function runRouterStep(
         }
 
         prompts.warn(
-          "Saving router configuration without live SSH verification. Test later with `island-axi status`.",
+          `Saving router configuration without live SSH verification. Test later with \`${axiCommand(deps.serverEntrypoint, "status")}\`.`,
         );
         return {
           device,

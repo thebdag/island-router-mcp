@@ -3,6 +3,8 @@
  * graceful degradation, step progress headers, status badges, and completion summary card.
  */
 
+import path from "node:path";
+
 export interface TerminalCapabilities {
   isColor: boolean;
   isUnicode: boolean;
@@ -46,14 +48,15 @@ export interface InstallSummary {
     authMethod: "password" | "key";
     /** Where the password was saved, e.g. "macOS Keychain" (set when entered this run). */
     passwordStore?: string;
-    verified: boolean;
+    /** `undefined` when the router step did not run, so nothing was checked this run. */
+    verified?: boolean;
     firmware?: string;
     hostname?: string;
   };
   aiClients: Array<{
     name: string;
     configPath: string;
-    status: "configured" | "skipped" | "malformed";
+    status: "configured" | "skipped" | "malformed" | "manual";
     backupPath?: string;
   }>;
   axiHooks?: {
@@ -70,6 +73,9 @@ export interface InstallSummary {
     includeTrafficEtl?: boolean;
     customTopics?: string[];
     dockerNote?: string;
+    /** Local stack only: false when containers started but health probes did not pass. */
+    healthy?: boolean;
+    scaffoldReason?: "docker-unavailable" | "compose-failed";
   };
   nextCommands: string[];
 }
@@ -380,9 +386,12 @@ export function renderSummaryCard(
 
   if (summary.router) {
     const r = summary.router;
-    const statusBadge = r.verified
-      ? p.emerald(`${sym.pass} Verified`)
-      : p.amber(`${sym.warn} Saved (unverified)`);
+    const statusBadge =
+      r.verified === undefined
+        ? p.muted("- Saved earlier (not re-checked this run)")
+        : r.verified
+          ? p.emerald(`${sym.pass} Verified`)
+          : p.amber(`${sym.warn} Saved (unverified)`);
     lines.push("");
     lines.push(`${p.bold(p.sky("Island Router:"))} ${r.id} (${r.host}:${r.port})`);
     const details = [
@@ -406,6 +415,8 @@ export function renderSummaryCard(
         }
       } else if (client.status === "malformed") {
         lines.push(`  ${p.amber(sym.warn)} ${client.name}: left untouched (malformed JSON)`);
+      } else if (client.status === "manual") {
+        lines.push(`  ${p.amber(sym.warn)} ${client.name}: finish the manual step shown above`);
       } else {
         lines.push(`  ${p.muted("-")} ${client.name}: skipped`);
       }
@@ -425,13 +436,24 @@ export function renderSummaryCard(
     if (g.mode === "skipped") {
       lines.push(`  ${p.muted("-")} Skipped (opt-in)`);
     } else if (g.mode === "local-running") {
-      lines.push(`  ${p.emerald(sym.pass)} Running at ${g.url ?? "http://localhost:3000"}`);
-      lines.push(`    ${p.muted(`User: ${g.username ?? "admin"} (password in .env)`)}`);
+      const url = g.url ?? "http://localhost:3000";
+      if (g.healthy === false) {
+        lines.push(`  ${p.amber(sym.warn)} Started at ${url}; health checks still pending`);
+        lines.push(
+          `    ${p.muted(`Check: docker compose ps${g.observabilityDir ? ` (in ${g.observabilityDir})` : ""}`)}`,
+        );
+      } else {
+        lines.push(`  ${p.emerald(sym.pass)} Running at ${url}`);
+      }
+      const passwordFile = g.observabilityDir ? path.join(g.observabilityDir, ".env") : ".env";
+      lines.push(`    ${p.muted(`User: ${g.username ?? "admin"} (password in ${passwordFile})`)}`);
       if (g.observabilityDir) {
         lines.push(`    ${p.muted(`Stack: ${g.observabilityDir}`)}`);
       }
     } else if (g.mode === "local-scaffolded") {
-      lines.push(`  ${p.amber(sym.warn)} Scaffolded (Docker not running)`);
+      const reason =
+        g.scaffoldReason === "compose-failed" ? "docker compose up failed" : "Docker not running";
+      lines.push(`  ${p.amber(sym.warn)} Scaffolded (${reason})`);
       if (g.observabilityDir) {
         lines.push(`    ${p.muted(`Files: ${g.observabilityDir}`)}`);
       }

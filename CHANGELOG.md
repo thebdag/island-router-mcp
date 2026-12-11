@@ -8,6 +8,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+### Added
+- The guided installer can register the MCP server with Claude Code (user scope) through `claude mcp add-json`, alongside Cursor, Claude Desktop, and Antigravity. It does not edit `~/.claude.json` directly, because a running Claude Code session rewrites that file. If the `claude` CLI is missing or the command fails, the installer prints the exact command to run. `CLAUDE_CONFIG_DIR` is respected.
+
+### Fixed
+- The `island-axi` SessionStart hooks step now really installs the hooks (it passed no path before, so nothing was written) and says which of Claude Code, Codex, and OpenCode got them. Under `npx` it no longer reports success: it prints `npm install -g island-router-mcp` and `island-axi setup hooks` instead.
+- Router passwords with a single quote plus `\`, `"` or `$` are now written to `.env` in a form `dotenv` reads back exactly. A value that no `.env` quoting can hold (single, double and backtick quotes together) is refused with advice to use the keychain or SSH key login. If your router password contains a single quote plus `\`, `"` or `$` and was saved in .env by 0.7.0 or earlier, re-enter it with "Update router credentials".
+- After "Update router credentials", the router you just set up becomes the default in `devices.json`, and a pinned host key fingerprint is kept when the address and port are unchanged. The installer tells you when an older entry is still in the file.
+- A custom config directory must be inside your home folder. When you pick one, the installer prints the `ISLAND_DEVICE_INVENTORY` command for terminal use, and `island-axi` now also reads the `.env` next to that inventory.
+- Commands the installer prints (`status`, `neighbors`, `set-syslog`, "test later") use the `npx -y -p island-router-mcp island-axi ...` form when you ran the installer through `npx`.
+- The cancel message lists what was already changed (including Docker Compose and router writes) and also shows on Ctrl+C during a spinner, instead of claiming nothing changed.
+- SSH failures are told apart: untrusted host key (with the exact `ssh` / `ssh-keyscan` steps), changed host key, missing key file, passphrase-protected key, unreadable key, rejected key or password, and unreachable router.
+- After a failed login the installer waits out the router's 60-second login cooldown before retrying, and defaults the menu to "Re-enter".
+- A write error in one AI host (for example a file where a folder should be) no longer aborts the installer; that host gets a copy-ready manual snippet and the others continue.
+- If Claude Code registration fails after the old entry was removed, the installer says so and prints the command to add it back.
+- The installer warns when `ROUTER_PASS` is set in your shell, because it overrides the password saved in the keychain.
+- The Grafana summary no longer says "Running" when health checks did not pass, names `docker compose up failed` when that is the cause, shows the real path of the Grafana password file, and warns when `show syslog` does not list the server after a push.
+- When the router step is skipped on a re-run, the summary says "Saved earlier (not re-checked this run)" instead of "Saved (unverified)".
+- Prompt text matches behaviour: the password hint mentions the OS keychain, and the syslog level prompt uses the router's own level names.
+- Unknown installer options (for example `npx island-router-mcp --bogus`) now exit with code 2 and a message instead of starting the wizard.
+
 ---
 
 ## [0.7.0] — 2026-12-10

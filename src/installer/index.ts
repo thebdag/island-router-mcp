@@ -24,6 +24,7 @@ import {
   unwrapPrompt,
   type InstallerDeps,
 } from "./prompts.js";
+import { axiCommand } from "./axiCommand.js";
 import { runAiClientsStep, type AiClientPatchResult } from "./steps/aiClients.js";
 import { runAxiHooksStep, type AxiHooksStepResult } from "./steps/axiHooks.js";
 import {
@@ -40,6 +41,7 @@ import {
   resetConfigRoot,
   upsertDeviceInventory,
   upsertEnvFile,
+  validateConfigRootInput,
 } from "./steps/storage.js";
 import {
   detectTerminalCapabilities,
@@ -73,6 +75,27 @@ export interface InstallerRunResult {
   cancelled?: boolean;
 }
 
+/** Changes the interactive installer has already made in this process, for the cancel note. */
+let changesThisRun: string[] = [];
+/** True once Docker Compose or a router write was started (they outlive the installer). */
+let externalActionStarted = false;
+
+function recordChange(what: string, external = false): void {
+  changesThisRun.push(what);
+  if (external) externalActionStarted = true;
+}
+
+/** Plain-language note about what a cancelled run did and did not change. */
+export function formatCancelNote(): string {
+  if (changesThisRun.length === 0) {
+    return "Setup cancelled. Nothing was changed.";
+  }
+  const external = externalActionStarted
+    ? " An external action (Docker Compose or a router write) was already initiated."
+    : "";
+  return `Setup cancelled. These changes were already made: ${changesThisRun.join("; ")}.${external} Run npx island-router-mcp again to finish.`;
+}
+
 export function readPackageVersion(): string {
   try {
     const here = path.dirname(fileURLToPath(import.meta.url));
@@ -101,7 +124,7 @@ export function formatHelpText(version: string): string {
     "",
     "Named operational binaries (strictly non-interactive):",
     "  island-axi           Token-efficient agent CLI (TOON output)",
-    "  island-mcp-server    MCP stdio server for Cursor, Claude Desktop & Antigravity",
+    "  island-mcp-server    MCP stdio server for Cursor, Claude Desktop, Claude Code & Antigravity",
     "",
     "Default configuration root:",
     "  ~/.island-router/    (devices.json, 0600 .env, optional observability/)",
@@ -109,7 +132,9 @@ export function formatHelpText(version: string): string {
   ].join("\n");
 }
 
-export function formatNonTtyError(): string {
+export function formatNonTtyError(
+  serverEntrypoint: string = resolveDefaultServerEntrypoint(),
+): string {
   return [
     "[island-router-mcp] Interactive TTY required for the guided installer.",
     "",
@@ -119,7 +144,7 @@ export function formatNonTtyError(): string {
     "  export ROUTER_PASS='your-router-password'   # single-quote if containing ! @ ^ &",
     "",
     "Then invoke non-interactive operational binaries directly:",
-    "  island-axi status",
+    `  ${axiCommand(serverEntrypoint, "status")}`,
     "  island-mcp-server",
     "",
   ].join("\n");
@@ -163,6 +188,16 @@ export async function runInstaller(
   const writeErr = options.stderr ?? ((chunk: string) => process.stderr.write(chunk));
   const version = options.deps?.version ?? readPackageVersion();
 
+  // Fail loudly on anything we do not understand, rather than silently running the wizard.
+  const knownFlags = new Set(["--help", "-h", "--version", "-v"]);
+  const unknownFlag = argv.find((arg) => !knownFlags.has(arg));
+  if (unknownFlag !== undefined) {
+    writeErr(
+      `[island-router-mcp] Unknown option: ${unknownFlag}\nRun \`npx island-router-mcp --help\` for usage.\n`,
+    );
+    return { exitCode: 2 };
+  }
+
   // REQ-NFR-004: Non-interactive --help and --version exit 0 immediately
   if (argv.includes("--help") || argv.includes("-h")) {
     writeOut(formatHelpText(version));
@@ -184,7 +219,8 @@ export async function runInstaller(
   const deps = buildDefaultDeps(options.deps);
   const { prompts, caps, homeDir, platform } = deps;
 
-  let externalSideEffectStarted = false;
+  changesThisRun = [];
+  externalActionStarted = false;
   const knownSecrets: Array<string | undefined> = [];
 
   try {
@@ -205,14 +241,7 @@ export async function runInstaller(
           placeholder: defaultRoot,
           defaultValue: defaultRoot,
           initialValue: defaultRoot,
-          validate: (val) => {
-            try {
-              resolveLocalPath(val.trim(), "config directory");
-              return undefined;
-            } catch (err) {
-              return err instanceof Error ? err.message : String(err);
-            }
-          },
+          validate: (val) => validateConfigRootInput(val, homeDir),
         }),
       ).trim();
       configRoot = ensureConfigRoot(enteredRoot, platform);
@@ -241,7 +270,7 @@ export async function runInstaller(
             {
               value: "rewire_clients",
               label: "Re-wire AI clients",
-              hint: "Cursor, Claude Desktop, Antigravity & island-axi hooks",
+              hint: "Cursor, Claude Desktop, Claude Code, Antigravity & island-axi hooks",
             },
             {
               value: "fresh_reset",
@@ -260,11 +289,27 @@ export async function runInstaller(
         ]);
         resetConfigRoot(configRoot);
         ensureConfigRoot(configRoot, platform);
+        recordChange(
+          `Cleared devices.json, .env and observability/ in ${configRoot} and removed any saved router passwords`,
+        );
       }
     }
 
     const devicesPath = path.join(configRoot, "devices.json");
     const envPath = path.join(configRoot, ".env");
+
+    // island-axi reads ~/.island-router unless ISLAND_DEVICE_INVENTORY points elsewhere.
+    let isDefaultRoot = false;
+    try {
+      isDefaultRoot =
+        configRoot === resolveLocalPath(path.join(homeDir, ".island-router"), "config directory");
+    } catch (err) {
+      if (!(err instanceof PathAccessError)) throw err;
+    }
+    const inventoryExport =
+      platform === "win32"
+        ? `$env:ISLAND_DEVICE_INVENTORY='${devicesPath.replace(/'/g, "''")}'`
+        : `export ISLAND_DEVICE_INVENTORY='${devicesPath.replace(/'/g, "'\\''")}'`;
 
     // Move a plain-text ROUTER_PASS from an older install into the OS keychain.
     if (existing.exists && mode !== "fresh_reset") {
@@ -275,6 +320,7 @@ export async function runInstaller(
         platform,
       );
       if (migration.status === "moved") {
+        recordChange(`Moved the router password from .env into the ${migration.label}`);
         prompts.success(`Moved the saved router password from ${envPath} into the ${migration.label}`);
       } else if (migration.status === "kept") {
         prompts.warn(
@@ -320,6 +366,7 @@ export async function runInstaller(
       routerHostname = routerResult.versionInfo?.hostname || undefined;
 
       // REQ-011: Persist devices.json (zero password fields) and 0600 .env
+      let keychainLabel: string | undefined;
       upsertDeviceInventory(devicesPath, routerResult.device, platform);
       const envUpdates: Record<string, string | null | undefined> = {
         ISLAND_DEVICE_INVENTORY: devicesPath,
@@ -338,7 +385,13 @@ export async function runInstaller(
         passwordStore =
           saved.result.location === "keychain" ? saved.result.label : "0600 .env file";
         if (saved.result.location === "keychain") {
+          keychainLabel = saved.result.label;
           prompts.success(`Saved router password to the ${saved.result.label}`);
+          if (deps.env["ROUTER_PASS"]) {
+            prompts.warn(
+              "ROUTER_PASS is set in this shell. island-axi and the MCP server use it instead of the password saved in the keychain. Remove it from your shell profile (unset ROUTER_PASS) unless you want that.",
+            );
+          }
         } else {
           prompts.warn(
             `No OS keychain available (${saved.result.reason}). Saved the router password in the private 0600 ${envPath} instead.`,
@@ -350,6 +403,21 @@ export async function runInstaller(
       }
       upsertEnvFile(envPath, envUpdates, platform);
       prompts.success(`Saved router settings to ${devicesPath} and ${envPath}`);
+      recordChange(`Saved router settings to ${devicesPath} and ${envPath}`);
+      if (keychainLabel) {
+        recordChange(`Saved the router password to the ${keychainLabel}`);
+      }
+      if (!isDefaultRoot) {
+        prompts.warn(
+          `island-axi reads ~/.island-router unless told otherwise. Before using it in a terminal, run: export ISLAND_DEVICE_INVENTORY='${devicesPath}'  (PowerShell: $env:ISLAND_DEVICE_INVENTORY='${devicesPath}'). AI hosts set up here already use this path.`,
+        );
+      }
+      const previousDefault = mode === "fresh_reset" ? undefined : existing.existingDevices[0];
+      if (previousDefault && previousDefault.id !== routerResult.device.id) {
+        prompts.info(
+          `'${routerResult.device.id}' is now the default router. The old entry '${previousDefault.id}' is still in ${devicesPath}; delete it there if you no longer need it.`,
+        );
+      }
     }
 
     let aiClients: AiClientPatchResult[] = [];
@@ -357,6 +425,11 @@ export async function runInstaller(
       currentStep += 1;
       prompts.print(renderStepHeader(currentStep, totalSteps, "AI Host MCP Configuration", caps));
       aiClients = await runAiClientsStep(deps, devicesPath);
+      for (const client of aiClients) {
+        if (client.status === "configured") {
+          recordChange(`Registered island-router-mcp in ${client.name}`);
+        }
+      }
     }
 
     let axiHooks: AxiHooksStepResult | undefined;
@@ -364,6 +437,9 @@ export async function runInstaller(
       currentStep += 1;
       prompts.print(renderStepHeader(currentStep, totalSteps, "island-axi Agent Hooks", caps));
       axiHooks = await runAxiHooksStep(deps);
+      if (axiHooks.configured) {
+        recordChange("Installed island-axi SessionStart hooks");
+      }
     }
 
     let grafana: GrafanaStepResult | undefined;
@@ -379,9 +455,7 @@ export async function runInstaller(
         routerPassword,
         routerVerified,
         routerHostname,
-        onExternalSideEffect: () => {
-          externalSideEffectStarted = true;
-        },
+        onChange: recordChange,
         healthTimeoutMs: options.healthTimeoutMs,
         healthPollIntervalMs: options.healthPollIntervalMs,
       });
@@ -389,12 +463,15 @@ export async function runInstaller(
     }
 
     const nextCommands = [
-      "island-axi status",
-      "island-axi neighbors",
-      "island-axi subscribers --category iot",
+      axiCommand(deps.serverEntrypoint, "status"),
+      axiCommand(deps.serverEntrypoint, "neighbors"),
+      axiCommand(deps.serverEntrypoint, "subscribers --category iot"),
     ];
     if (grafana?.mode === "local-scaffolded" && grafana.dockerNote) {
       nextCommands.unshift(grafana.dockerNote);
+    }
+    if (!isDefaultRoot) {
+      nextCommands.unshift(inventoryExport);
     }
 
     const summary: InstallSummary = {
@@ -407,7 +484,7 @@ export async function runInstaller(
             username: activeDevice.username,
             authMethod: activeDevice.authMethod,
             passwordStore,
-            verified: routerVerified,
+            verified: runRouter ? routerVerified : undefined,
             firmware: routerFirmware,
             hostname: routerHostname,
           }
@@ -430,6 +507,8 @@ export async function runInstaller(
             includeTrafficEtl: grafana.includeTrafficEtl,
             customTopics: grafana.customTopics,
             dockerNote: grafana.dockerNote,
+            healthy: grafana.healthy,
+            scaffoldReason: grafana.scaffoldReason,
           }
         : undefined,
       nextCommands,
@@ -441,11 +520,8 @@ export async function runInstaller(
     return { exitCode: 0, summary };
   } catch (err) {
     if (err instanceof InstallerCancelledError) {
-      const note =
-        externalSideEffectStarted || err.externalSideEffectStarted
-          ? "Setup cancelled. Note: an external action (Docker Compose or router write memory) was already initiated."
-          : "Setup cancelled. No partial configuration changes were left behind.";
-      prompts.print(renderStatusLine("warn", note, caps));
+      if (err.externalSideEffectStarted) externalActionStarted = true;
+      prompts.print(renderStatusLine("warn", formatCancelNote(), caps));
       return { exitCode: 130, cancelled: true };
     }
 

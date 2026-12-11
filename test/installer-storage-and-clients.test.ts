@@ -2,18 +2,23 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { resolveInventoryPath } from "../src/devices.js";
+import type { InstallerDeps, PromptAdapter } from "../src/installer/prompts.js";
+import type { SecretStore } from "../src/credentialStore.js";
+import { loadDevices, resolveDevice, resolveInventoryPath } from "../src/devices.js";
 import {
   buildMcpServerEntry,
   detectAiHosts,
   patchAiHostConfig,
+  runAiClientsStep,
 } from "../src/installer/steps/aiClients.js";
+import { migrateEnvPassword, readEnvFile } from "../src/installer/steps/credentials.js";
 import {
   atomicWriteFileSync,
   ensureConfigRoot,
   formatEnvValue,
   upsertDeviceInventory,
   upsertEnvFile,
+  validateConfigRootInput,
 } from "../src/installer/steps/storage.js";
 import { PathAccessError } from "../src/safePath.js";
 
@@ -101,7 +106,7 @@ describe("installer storage, confinement, and AI client patching", () => {
     expect(crlfFormatted).toBe('"pass\\r\\nINJECTED=evil"');
     expect(crlfFormatted).not.toMatch(/[\r\n]/);
 
-    expect(formatEnvValue('a\\b"$c\nd')).toBe('"a\\\\b\\"\\$c\\nd"');
+    expect(formatEnvValue('a\\b"$c\nd', "compose")).toBe('"a\\\\b\\"\\$c\\nd"');
     expect(() => formatEnvValue("bad\0value")).toThrow(/NUL/);
 
     const dir = ensureConfigRoot(path.join(tempHome, ".island-router"));
@@ -117,6 +122,141 @@ describe("installer storage, confinement, and AI client patching", () => {
     if (process.platform !== "win32") {
       expect(fs.statSync(envPath).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it("writes router .env values that dotenv reads back exactly", () => {
+    const dir = ensureConfigRoot(path.join(tempHome, ".island-router"));
+    const envPath = path.join(dir, ".env");
+    const values = [
+      "a\\b'c",
+      `q"uote's`,
+      "d$ollar'",
+      "it's\\x",
+      `it's"x`,
+      "it's\\nlit",
+      "p@ss!w^rd&1",
+      "x#y",
+      "has space",
+      "pass\nINJECTED=evil",
+    ];
+    for (const v of values) {
+      fs.rmSync(envPath, { force: true });
+      upsertEnvFile(envPath, { ROUTER_PASS: v });
+      const raw = fs.readFileSync(envPath, "utf8");
+      expect(raw.trim().split("\n")).toHaveLength(1);
+      expect(readEnvFile(envPath)["ROUTER_PASS"]).toBe(v);
+      expect(Object.keys(readEnvFile(envPath))).toEqual(["ROUTER_PASS"]);
+    }
+  });
+
+  it("refuses values that mix every quote style instead of storing a wrong password", () => {
+    expect(() => formatEnvValue("a'b\"c`d")).toThrow(/mixes/);
+    expect(() => formatEnvValue("a'b\"c`d")).toThrow(/OS keychain/);
+  });
+
+  it("moves a quote-heavy password into the keychain exactly", async () => {
+    const dir = ensureConfigRoot(path.join(tempHome, ".island-router"));
+    const envPath = path.join(dir, ".env");
+    const password = `q"uote's`;
+    upsertEnvFile(envPath, { ROUTER_PASS: password });
+
+    const data = new Map<string, string>();
+    const store: SecretStore = {
+      label: "Test Keychain",
+      get: async (account) => data.get(account),
+      set: async (account, secret) => {
+        data.set(account, secret);
+      },
+      delete: async (account) => {
+        data.delete(account);
+      },
+    };
+    const res = await migrateEnvPassword(
+      store,
+      envPath,
+      [
+        {
+          id: "island-edge-1",
+          host: "192.168.2.1",
+          port: 22,
+          username: "admin",
+          authMethod: "password",
+        },
+      ],
+      process.platform,
+    );
+    expect(res.status).toBe("moved");
+    expect([...data.values()]).toEqual([password]);
+  });
+
+  it("makes the router just set up the default device in devices.json", () => {
+    const dir = ensureConfigRoot(path.join(tempHome, ".island-router"));
+    const devicesPath = path.join(dir, "devices.json");
+    upsertDeviceInventory(devicesPath, {
+      id: "admin",
+      host: "192.168.2.1",
+      port: 22,
+      username: "admin",
+      authMethod: "key",
+      privateKeyPath: path.join(tempHome, ".ssh", "id_ed25519"),
+    });
+    upsertDeviceInventory(devicesPath, {
+      id: "island-edge-1",
+      host: "192.168.2.1",
+      port: 22,
+      username: "admin",
+      authMethod: "password",
+    });
+
+    const devices = loadDevices(devicesPath);
+    expect(devices.map((d) => d.id)).toEqual(["island-edge-1", "admin"]);
+    expect(resolveDevice(devices).id).toBe("island-edge-1");
+
+    // Updating an entry in place keeps it first and does not duplicate it.
+    upsertDeviceInventory(devicesPath, { ...devices[0]!, host: "192.168.2.2" });
+    expect(loadDevices(devicesPath).map((d) => d.id)).toEqual(["island-edge-1", "admin"]);
+  });
+
+  it("keeps registering other AI hosts when one host config cannot be written (F12)", async () => {
+    // A regular file where Cursor's config folder should be makes the write fail.
+    fs.writeFileSync(path.join(tempHome, ".cursor"), "not a folder");
+    const notes: Array<{ msg: string; title?: string }> = [];
+    const prompts = {
+      spinner: () => ({ start: () => {}, message: () => {}, stop: () => {} }),
+      multiselect: async () => ["cursor", "antigravity"],
+      isCancel: (v: unknown): v is symbol => typeof v === "symbol",
+      success: () => {},
+      warn: () => {},
+      note: (msg: string, title?: string) => notes.push({ msg, title }),
+    } as unknown as PromptAdapter;
+
+    const results = await runAiClientsStep(
+      {
+        prompts,
+        exec: { exec: async () => ({ stdout: "", stderr: "", exitCode: 0 }) },
+        homeDir: tempHome,
+        platform: "linux",
+        env: {},
+        now: () => new Date("2026-12-10T00:00:00Z"),
+        serverEntrypoint: "/opt/island-router-mcp/build/server.js",
+      } as unknown as InstallerDeps,
+      path.join(tempHome, ".island-router", "devices.json"),
+    );
+
+    const cursor = results.find((r) => r.id === "cursor");
+    expect(cursor?.status).toBe("manual");
+    expect(cursor?.error).toBeTruthy();
+    expect(cursor?.manualSnippet).toContain("island-router-mcp");
+    expect(results.find((r) => r.id === "antigravity")?.status).toBe("configured");
+    expect(notes[0]?.title).toBe(`Add this to ${cursor?.configPath} by hand`);
+  });
+
+  it("only accepts a custom config directory inside the home directory", () => {
+    expect(validateConfigRootInput(path.join(process.cwd(), "tmp-root"), tempHome)).toContain(
+      "must be inside your home directory",
+    );
+    expect(validateConfigRootInput(path.join(tempHome, "custom"), tempHome)).toBeUndefined();
+    expect(validateConfigRootInput("/etc/island-router", tempHome)).toBeDefined();
   });
 
   it("preserves prior target bytes and cleans up temp file on atomic write failure (REQ-ERR-005)", () => {

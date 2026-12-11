@@ -41,6 +41,7 @@ flowchart TD
 **Requirements**
 Node.js 22+. 
 SSH to the router (password or key).
+The router's SSH host key trusted on this computer (run `ssh admin@<router-ip>` once and accept it; the installer tells you how if it is missing).
 
 ### One-step guided installer (recommended)
 
@@ -48,7 +49,7 @@ SSH to the router (password or key).
 npx island-router-mcp
 ```
 
-The guided installer validates your Island Router SSH connection (`show version`), saves `~/.island-router/devices.json`, stores the router password in your OS keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service; falls back to a `0600` `~/.island-router/.env` when no keychain is available), wires Cursor / Claude Desktop / Antigravity MCP configs with automatic timestamped backups, installs `island-axi` SessionStart hooks, and optionally sets up a local Docker Grafana/Loki/Promtail observability stack (or connects to an existing receiver) with customizable `show history` traffic ETL and custom monitoring panels.
+The guided installer validates your Island Router SSH connection (`show version`), saves `~/.island-router/devices.json`, stores the router password in your OS keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service; falls back to a `0600` `~/.island-router/.env` when no keychain is available), wires Cursor / Claude Desktop / Antigravity MCP configs with automatic timestamped backups and registers Claude Code through `claude mcp add-json`, installs `island-axi` SessionStart hooks when island-axi is installed globally (under npx it prints the two commands to run), and optionally sets up a local Docker Grafana/Loki/Promtail observability stack (or connects to an existing receiver) with customizable `show history` traffic ETL and custom monitoring panels. A custom config directory must be inside your home folder; for terminal use, export ISLAND_DEVICE_INVENTORY=<dir>/devices.json.
 
 Published npm binaries:
 
@@ -140,6 +141,13 @@ Cursor (`~/.cursor/mcp.json`) and Claude Desktop use a `mcpServers` wrapper. Ant
 Keep secrets out of MCP client JSON configs. The server finds the router password automatically: first `ROUTER_PASS` (shell or `./.env` / `~/.island-router/.env`), then the OS keychain entry the installer saved. On macOS, the first connection may show a one-time Keychain prompt; choose **Always Allow**.
 
 Claude Desktop paths: `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS), `%APPDATA%\Claude\claude_desktop_config.json` (Windows).
+
+Claude Code is registered at user scope (available in every project) with its own CLI, not by editing `~/.claude.json`. To add it by hand:
+
+```bash
+claude mcp add-json --scope user island-router-mcp \
+  '{"type":"stdio","command":"npx","args":["-y","-p","island-router-mcp","island-mcp-server"],"env":{"ISLAND_DEVICE_INVENTORY":"/home/you/.island-router/devices.json"}}'
+```
 
 **Query:** `status`, `interfaces`, `neighbors`, `routes`, `logs`, `config`, `config_diff`, `vpns`, `dhcp_reservations`, `speedtest`, `history`, `ntp`, `dns_redirects`, `command`, `ping`, `vlans`, `subscribers`, `audit`, `firmware_snapshot`.
 
