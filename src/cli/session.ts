@@ -4,7 +4,8 @@
 
 import { AxiError } from "axi-sdk-js";
 import type { DeviceConfig, ShellSession } from "../islandSsh.js";
-import { loadDevices, resolveDevice } from "../devices.js";
+import { InventoryError, loadDevices, resolveDevice } from "../devices.js";
+import { PathAccessError } from "../safePath.js";
 import { withSession as coreWithSession } from "../core/session.js";
 import { CliCommandError, VlanPartialFailureError } from "../core/cliErrors.js";
 import { assertKnownFlags, flagString, parseFlags, type ParsedArgs } from "./args.js";
@@ -13,8 +14,30 @@ export interface CliContext {
   devices: DeviceConfig[];
 }
 
+/** Load devices.json, mapping a broken inventory to a CONFIG_ERROR. */
+export function loadDevicesForCli(): DeviceConfig[] {
+  try {
+    return loadDevices();
+  } catch (err) {
+    if (err instanceof InventoryError || err instanceof PathAccessError) {
+      throw new AxiError(err.message, "CONFIG_ERROR", [
+        "Fix devices.json (see devices.example.json), or remove it to use ROUTER_IP / ROUTER_USER",
+        "Re-run `npx island-router-mcp` to rewrite it",
+      ]);
+    }
+    throw err;
+  }
+}
+
+/** Inventory loads on first use, so commands that need no devices still run with a broken file. */
 export function createContext(): CliContext {
-  return { devices: loadDevices() };
+  let devices: DeviceConfig[] | undefined;
+  return {
+    get devices(): DeviceConfig[] {
+      devices ??= loadDevicesForCli();
+      return devices;
+    },
+  };
 }
 
 export async function withSession<T>(
@@ -57,7 +80,7 @@ export function deviceFromContext(
   context: CliContext | undefined,
   deviceId?: string,
 ): DeviceConfig {
-  const devices = context?.devices ?? loadDevices();
+  const devices = context?.devices ?? loadDevicesForCli();
   try {
     return resolveDevice(devices, deviceId);
   } catch (err) {
