@@ -5,7 +5,9 @@ import {
   deviceFromContext,
   type CliContext,
 } from "../session.js";
-import { dispatchConfigure } from "../../core/configure.js";
+import { dispatchConfigure, type ConfigureParams } from "../../core/configure.js";
+import { auditWriteAttempt, markDenied, type AuditAttempt } from "../../core/audit.js";
+import { isReadOnlyMode, ReadOnlyModeError } from "../../core/readOnly.js";
 
 const ACTIONS = [
   "add-dhcp",
@@ -142,10 +144,12 @@ function parseConfigureFlags(
   }
 
   if (!flagBool(flags, "confirm")) {
-    throw new AxiError(
-      "mutations require --confirm (no interactive prompts)",
-      "VALIDATION_ERROR",
-      ["Re-run with --confirm after reviewing the change"],
+    throw markDenied(
+      new AxiError(
+        "mutations require --confirm (no interactive prompts)",
+        "VALIDATION_ERROR",
+        ["Re-run with --confirm after reviewing the change"],
+      ),
     );
   }
   return flags;
@@ -162,47 +166,72 @@ export async function configureCommand(
   context?: CliContext,
 ): Promise<Record<string, unknown>> {
   const action = resolveAction(args[0]);
+  const coreAction = ACTION_TO_CORE[action];
+  const rawFlags = parseFlags(args.slice(1)).flags;
+  const attempt: AuditAttempt = {
+    surface: "axi",
+    deviceId: flagString(rawFlags, "device") ?? null,
+    action: coreAction,
+    params: rawFlags,
+  };
+  return auditWriteAttempt(attempt, () => runConfigure(args, action, attempt, context));
+}
+
+async function runConfigure(
+  args: string[],
+  action: Action,
+  attempt: AuditAttempt,
+  context?: CliContext,
+): Promise<Record<string, unknown>> {
+  if (isReadOnlyMode()) {
+    throw markDenied(
+      new AxiError(new ReadOnlyModeError(ACTION_TO_CORE[action]).message, "READ_ONLY", [
+        "Read commands (status, interfaces, config, ...) still work",
+      ]),
+    );
+  }
   const flags = parseConfigureFlags(args.slice(1), action);
   validateRequiredFlags(flags, action);
 
   const device = deviceFromContext(context, flagString(flags, "device"));
+  attempt.deviceId = device.id;
   const portStr = flagString(flags, "port");
   const levelStr = flagString(flags, "level");
   const vlanIdStr = flagString(flags, "vlan-id");
   const dhcpLeaseStr = flagString(flags, "dhcp-lease");
   const dhcpServerFlag = flags["dhcp-server"];
 
-  const result = await callCore(() =>
-    dispatchConfigure(device, {
-      action: ACTION_TO_CORE[action],
-      mac: flagString(flags, "mac"),
-      ip: flagString(flags, "ip"),
-      hostname: flagString(flags, "hostname"),
-      server_ip: flagString(flags, "server-ip"),
-      port: portStr ? Number.parseInt(portStr, 10) : undefined,
-      level: action === "set-syslog" && levelStr
-        ? Number.parseInt(levelStr, 10)
-        : undefined,
-      protocol: flagString(flags, "protocol"),
-      days: flagString(flags, "days"),
-      time_str: flagString(flags, "time"),
-      url: flagString(flags, "url"),
-      led_level: action === "set-led" && levelStr
-        ? Number.parseInt(levelStr, 10)
-        : undefined,
-      timezone: flagString(flags, "timezone"),
-      ntp_server: flagString(flags, "server"),
-      domain: flagString(flags, "domain"),
-      redirect_server: flagString(flags, "redirect-server"),
-      vlan_id: vlanIdStr ? Number.parseInt(vlanIdStr, 10) : undefined,
-      parent: flagString(flags, "parent"),
-      cidr: flagString(flags, "cidr"),
-      description: flagString(flags, "description"),
-      dhcp_server: dhcpServerFlag !== undefined ? flagBool(flags, "dhcp-server") : undefined,
-      dhcp_scope: flagString(flags, "dhcp-scope"),
-      dhcp_lease: dhcpLeaseStr ? Number.parseInt(dhcpLeaseStr, 10) : undefined,
-    }),
-  );
+  const params: ConfigureParams = {
+    action: ACTION_TO_CORE[action],
+    mac: flagString(flags, "mac"),
+    ip: flagString(flags, "ip"),
+    hostname: flagString(flags, "hostname"),
+    server_ip: flagString(flags, "server-ip"),
+    port: portStr ? Number.parseInt(portStr, 10) : undefined,
+    level: action === "set-syslog" && levelStr
+      ? Number.parseInt(levelStr, 10)
+      : undefined,
+    protocol: flagString(flags, "protocol"),
+    days: flagString(flags, "days"),
+    time_str: flagString(flags, "time"),
+    url: flagString(flags, "url"),
+    led_level: action === "set-led" && levelStr
+      ? Number.parseInt(levelStr, 10)
+      : undefined,
+    timezone: flagString(flags, "timezone"),
+    ntp_server: flagString(flags, "server"),
+    domain: flagString(flags, "domain"),
+    redirect_server: flagString(flags, "redirect-server"),
+    vlan_id: vlanIdStr ? Number.parseInt(vlanIdStr, 10) : undefined,
+    parent: flagString(flags, "parent"),
+    cidr: flagString(flags, "cidr"),
+    description: flagString(flags, "description"),
+    dhcp_server: dhcpServerFlag !== undefined ? flagBool(flags, "dhcp-server") : undefined,
+    dhcp_scope: flagString(flags, "dhcp-scope"),
+    dhcp_lease: dhcpLeaseStr ? Number.parseInt(dhcpLeaseStr, 10) : undefined,
+  };
+  attempt.params = params;
+  const result = await callCore(() => dispatchConfigure(device, params, { surface: "axi" }));
 
   const compact: Record<string, unknown> = { ...result };
   delete compact.config_output;

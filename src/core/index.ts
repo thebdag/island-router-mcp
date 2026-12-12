@@ -88,6 +88,22 @@ export {
   type ListActionsResult,
 } from "./actionCatalog.js";
 export {
+  auditWriteAttempt,
+  configureAuditSink,
+  describeAuditDestination,
+  markDenied,
+  redactParams,
+  redactString,
+  resolveAuditLogPath,
+  writeAuditRecord,
+  type AuditAttempt,
+  type AuditRecord,
+  type AuditSink,
+  type AuditStatus,
+  type AuditSurface,
+} from "./audit.js";
+export { assertWritesAllowed, isReadOnlyMode, ReadOnlyModeError } from "./readOnly.js";
+export {
   assertCliSuccess,
   CliCommandError,
   findCliError,
@@ -97,6 +113,7 @@ export {
 export {
   CONFIGURE_ACTIONS,
   type ConfigureAction,
+  type ConfigureContext,
   type ConfigureParams,
   type CreateVlanOptions,
   dispatchConfigure,

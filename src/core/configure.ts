@@ -14,7 +14,9 @@ import { parseInterfaceSummary } from "../parsers/interfaces.js";
 import { parseSyslogConfig } from "../parsers/logs.js";
 import { parseVersion } from "../parsers/system.js";
 import { parseVlans } from "../parsers/vlans.js";
+import { auditWriteAttempt, type AuditSurface } from "./audit.js";
 import { assertCliSuccess, VlanPartialFailureError } from "./cliErrors.js";
+import { assertWritesAllowed } from "./readOnly.js";
 
 export { VlanPartialFailureError };
 import { withSession } from "./session.js";
@@ -631,12 +633,33 @@ const configureHandlers: Record<string, ConfigureHandler> = {
   },
 };
 
-/** Dispatch a configure action — shared by MCP and AXI. */
+export interface ConfigureContext {
+  /** Calling surface, recorded in the audit log. */
+  surface?: AuditSurface;
+}
+
+/**
+ * Dispatch a configure action — shared by MCP, AXI and the ADK agents.
+ * Refuses every action in read-only mode (before any SSH), and writes one audit
+ * record per attempt unless an outer adapter attempt already does.
+ */
 export async function dispatchConfigure(
   dev: DeviceConfig,
   params: ConfigureParams,
+  context: ConfigureContext = {},
 ): Promise<Record<string, unknown>> {
-  const handler = configureHandlers[params.action];
-  if (!handler) throw new Error(`Unknown configure action: '${params.action}'`);
-  return handler(dev, params);
+  return auditWriteAttempt(
+    {
+      surface: context.surface ?? "core",
+      deviceId: dev.id,
+      action: params.action,
+      params,
+    },
+    async () => {
+      assertWritesAllowed(params.action);
+      const handler = configureHandlers[params.action];
+      if (!handler) throw new Error(`Unknown configure action: '${params.action}'`);
+      return handler(dev, params);
+    },
+  );
 }

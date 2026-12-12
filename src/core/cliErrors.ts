@@ -50,7 +50,7 @@ export class CliCommandError extends Error {
 
   constructor(command: string, routerOutput: string, errorLine: string, context: CliErrorContext = {}) {
     const applied = context.applied ?? [];
-    const parts = [`Router rejected '${command}': ${errorLine}.`];
+    const parts = [`Router rejected '${command}': ${errorLine.replace(/[.\s]+$/, "")}.`];
     if (command === "write memory") {
       parts.push(
         "The change is in running-config but startup-config was NOT saved; it will be lost on reboot unless saved.",
