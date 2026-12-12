@@ -35,6 +35,9 @@ import {
   QUERY_ACTIONS,
   type ConfigureParams,
   type QueryParams,
+  closeAllSessions,
+  configureSessionPool,
+  sessionPoolEnabledFromEnv,
 } from "./core/index.js";
 
 loadDefaultEnv();
@@ -189,16 +192,23 @@ server.tool(
   },
 );
 
+// The MCP server is long-running, so reuse idle SSH sessions (ISLAND_SSH_POOL=off disables).
+const sshPoolEnabled = sessionPoolEnabledFromEnv();
+configureSessionPool({ enabled: sshPoolEnabled });
+
 let shutdownStarted = false;
 
 function handleShutdown(): void {
   if (shutdownStarted) return;
   shutdownStarted = true;
+  closeAllSessions();
   process.exit(0);
 }
 
 process.once("SIGINT", handleShutdown);
 process.once("SIGTERM", handleShutdown);
+// MCP host closed stdio: drop pooled SSH sessions so the process can exit promptly.
+process.stdin.once("end", handleShutdown);
 
 process.stderr.write(
   `[island-mcp] Starting v${serverVersion} (core + thin MCP adapter) with ${devices.length} device(s)\n`,

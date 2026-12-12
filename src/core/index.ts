@@ -4,7 +4,15 @@
  * MCP progressive discovery lives in actionCatalog.ts.
  */
 
-export { withSession } from "./session.js";
+export {
+  closeAllSessions,
+  configureSessionPool,
+  deviceLockKey,
+  sessionPoolEnabledFromEnv,
+  withDeviceLock,
+  withSession,
+  type SessionPoolOptions,
+} from "./session.js";
 export {
   validateMac,
   validateIp,
