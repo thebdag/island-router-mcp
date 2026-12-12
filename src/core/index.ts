@@ -88,6 +88,13 @@ export {
   type ListActionsResult,
 } from "./actionCatalog.js";
 export {
+  assertCliSuccess,
+  CliCommandError,
+  findCliError,
+  VlanPartialFailureError,
+  type CliErrorContext,
+} from "./cliErrors.js";
+export {
   CONFIGURE_ACTIONS,
   type ConfigureAction,
   type ConfigureParams,

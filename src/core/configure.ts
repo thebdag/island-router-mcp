@@ -3,12 +3,20 @@
  * Config commands run at the global prompt (no configure terminal).
  */
 
-import { runCommand, type DeviceConfig } from "../islandSsh.js";
+import {
+  runCommand,
+  type CommandOptions,
+  type DeviceConfig,
+  type ShellSession,
+} from "../islandSsh.js";
 import { parseDnsRedirects } from "../parsers/dnsRedirects.js";
 import { parseInterfaceSummary } from "../parsers/interfaces.js";
 import { parseSyslogConfig } from "../parsers/logs.js";
 import { parseVersion } from "../parsers/system.js";
 import { parseVlans } from "../parsers/vlans.js";
+import { assertCliSuccess, VlanPartialFailureError } from "./cliErrors.js";
+
+export { VlanPartialFailureError };
 import { withSession } from "./session.js";
 import { SYSLOG_LEVEL_NAMES } from "./syslog.js";
 import {
@@ -31,6 +39,35 @@ import {
   validateVlanId,
 } from "./validate.js";
 
+/**
+ * Runs the config commands of one write action on one session, checking each
+ * command's output for CLI errors before moving on (and before `write memory`).
+ */
+class ConfigStep {
+  readonly applied: string[] = [];
+
+  constructor(
+    private readonly session: ShellSession,
+    private readonly persists = true,
+  ) {}
+
+  /** Run a config command; throw `CliCommandError` if the router rejected it. */
+  async run(cmd: string, waitMs: number, maxPages?: number, options?: CommandOptions): Promise<string> {
+    const out =
+      maxPages === undefined
+        ? await runCommand(this.session, cmd, waitMs)
+        : await runCommand(this.session, cmd, waitMs, maxPages, options);
+    assertCliSuccess(cmd, out, { applied: this.applied, persists: this.persists });
+    this.applied.push(cmd);
+    return out;
+  }
+
+  /** `write memory`, checked like any other command. */
+  save(): Promise<string> {
+    return this.run("write memory", 3000);
+  }
+}
+
 export async function configAddDhcp(
   dev: DeviceConfig,
   mac: string,
@@ -42,10 +79,11 @@ export async function configAddDhcp(
   if (hostname) validateHostname(hostname);
 
   const result = await withSession(dev, async (s) => {
+    const step = new ConfigStep(s);
     let cmd = `ip dhcp-reserve ${ip} ${mac}`;
     if (hostname) cmd += ` ${hostname}`;
-    const configOut = await runCommand(s, cmd, 2000);
-    const writeOut = await runCommand(s, "write memory", 3000);
+    const configOut = await step.run(cmd, 2000);
+    const writeOut = await step.save();
     const verify = await runCommand(s, "show ip dhcp-reservations", 2000);
     return { configOut, writeOut, verify };
   });
@@ -66,8 +104,9 @@ export async function configRemoveDhcp(dev: DeviceConfig, mac: string) {
   validateMac(mac);
 
   const result = await withSession(dev, async (s) => {
-    const configOut = await runCommand(s, `no ip dhcp-reserve ${mac}`, 2000);
-    const writeOut = await runCommand(s, "write memory", 3000);
+    const step = new ConfigStep(s);
+    const configOut = await step.run(`no ip dhcp-reserve ${mac}`, 2000);
+    const writeOut = await step.save();
     const verify = await runCommand(s, "show ip dhcp-reservations", 2000);
     return { configOut, writeOut, verify };
   });
@@ -95,11 +134,12 @@ export async function configSyslog(
   const normalizedProtocol = validateSyslogProtocol(protocol);
 
   const result = await withSession(dev, async (s) => {
+    const step = new ConfigStep(s);
     const serverArg = port === 514 ? serverIp : `${serverIp}:${port}`;
-    await runCommand(s, `syslog server ${serverArg}`, 2000);
-    await runCommand(s, `syslog level ${level}`, 1500);
-    await runCommand(s, `syslog protocol ${normalizedProtocol}`, 1500);
-    const writeOut = await runCommand(s, "write memory", 3000);
+    await step.run(`syslog server ${serverArg}`, 2000);
+    await step.run(`syslog level ${level}`, 1500);
+    await step.run(`syslog protocol ${normalizedProtocol}`, 1500);
+    const writeOut = await step.save();
     const verify = await runCommand(s, "show syslog", 2000);
     return { writeOut, verify };
   });
@@ -119,8 +159,9 @@ export async function configSyslog(
 
 export async function configRemoveSyslog(dev: DeviceConfig) {
   const result = await withSession(dev, async (s) => {
-    const configOut = await runCommand(s, "no syslog server", 2000);
-    const writeOut = await runCommand(s, "write memory", 3000);
+    const step = new ConfigStep(s);
+    const configOut = await step.run("no syslog server", 2000);
+    const writeOut = await step.save();
     const verify = await runCommand(s, "show syslog", 2000);
     return { configOut, writeOut, verify };
   });
@@ -138,8 +179,9 @@ export async function configHostname(dev: DeviceConfig, hostname: string) {
   validateHostname(hostname);
 
   const result = await withSession(dev, async (s) => {
-    const configOut = await runCommand(s, `hostname ${hostname}`, 2000);
-    const writeOut = await runCommand(s, "write memory", 3000);
+    const step = new ConfigStep(s);
+    const configOut = await step.run(`hostname ${hostname}`, 2000);
+    const writeOut = await step.save();
     return { configOut, writeOut };
   });
 
@@ -166,12 +208,13 @@ export async function configAutoUpdate(
   }
 
   const result = await withSession(dev, async (s) => {
-    const daysOut = await runCommand(s, `auto-update days ${days}`, 2000);
+    const step = new ConfigStep(s);
+    const daysOut = await step.run(`auto-update days ${days}`, 2000);
     let timeOut = "";
     if (time) {
-      timeOut = await runCommand(s, `auto-update time ${time}`, 2000);
+      timeOut = await step.run(`auto-update time ${time}`, 2000);
     }
-    const writeOut = await runCommand(s, "write memory", 3000);
+    const writeOut = await step.save();
     return { daysOut, timeOut, writeOut };
   });
 
@@ -196,6 +239,9 @@ function firmwareUpdateCommand(url?: string): string {
   return ["update", url].join(" ");
 }
 
+/** Firmware downloads can stream progress for a long time; allow up to 30 minutes. */
+const UPDATE_TIMEOUT_MS = 30 * 60_000;
+
 /**
  * Check for / install firmware (or package) updates.
  * Per Island CLI (fw 2.3.2 - 4.1+): `update [<url>]` looks for newer firmware and,
@@ -205,8 +251,9 @@ function firmwareUpdateCommand(url?: string): string {
 export async function configUpdate(dev: DeviceConfig, url?: string) {
   const cmd = firmwareUpdateCommand(url);
   const result = await withSession(dev, async (s) => {
-    // Downloads can take a while; keep draining until prompt returns.
-    const updateOut = await runCommand(s, cmd, 8000, 120);
+    const step = new ConfigStep(s, false);
+    // Downloads can take a while; keep reading until the prompt returns.
+    const updateOut = await step.run(cmd, 8000, 120, { timeoutMs: UPDATE_TIMEOUT_MS });
     const versionOut = await runCommand(s, "show version", 2000);
     const historyOut = await runCommand(s, "show version history", 3000);
     return { updateOut, versionOut, historyOut };
@@ -228,7 +275,8 @@ export async function configUpdate(dev: DeviceConfig, url?: string) {
  */
 export async function configClearUpdate(dev: DeviceConfig) {
   const result = await withSession(dev, async (s) => {
-    const clearOut = await runCommand(s, "clear update", 3000);
+    const step = new ConfigStep(s, false);
+    const clearOut = await step.run("clear update", 3000);
     const versionOut = await runCommand(s, "show version", 2000);
     return { clearOut, versionOut };
   });
@@ -245,8 +293,9 @@ export async function configLed(dev: DeviceConfig, ledLevel: number) {
   validateLedLevel(ledLevel);
 
   const result = await withSession(dev, async (s) => {
-    const configOut = await runCommand(s, `led level ${ledLevel}`, 2000);
-    const writeOut = await runCommand(s, "write memory", 3000);
+    const step = new ConfigStep(s);
+    const configOut = await step.run(`led level ${ledLevel}`, 2000);
+    const writeOut = await step.save();
     return { configOut, writeOut };
   });
 
@@ -263,8 +312,9 @@ export async function configTimezone(dev: DeviceConfig, timezone: string) {
   validateSingleToken(timezone, "timezone");
 
   const result = await withSession(dev, async (s) => {
-    const configOut = await runCommand(s, `timezone ${timezone}`, 2000);
-    const writeOut = await runCommand(s, "write memory", 3000);
+    const step = new ConfigStep(s);
+    const configOut = await step.run(`timezone ${timezone}`, 2000);
+    const writeOut = await step.save();
     const verify = await runCommand(s, "show clock", 1500);
     return { configOut, writeOut, verify };
   });
@@ -283,8 +333,9 @@ export async function configNtp(dev: DeviceConfig, ntpServer: string) {
   validateSingleToken(ntpServer, "ntp_server");
 
   const result = await withSession(dev, async (s) => {
-    const configOut = await runCommand(s, `ntp ${ntpServer}`, 2000);
-    const writeOut = await runCommand(s, "write memory", 3000);
+    const step = new ConfigStep(s);
+    const configOut = await step.run(`ntp ${ntpServer}`, 2000);
+    const writeOut = await step.save();
     const verify = await runCommand(s, "show ntp", 2000);
     return { configOut, writeOut, verify };
   });
@@ -308,8 +359,9 @@ export async function configAddDnsRedirect(
   validateIp(redirectServer);
 
   const result = await withSession(dev, async (s) => {
-    const configOut = await runCommand(s, `ip dns redirect ${domain} ${redirectServer}`, 2000);
-    const writeOut = await runCommand(s, "write memory", 3000);
+    const step = new ConfigStep(s);
+    const configOut = await step.run(`ip dns redirect ${domain} ${redirectServer}`, 2000);
+    const writeOut = await step.save();
     const verify = await runCommand(s, "show running-config", 4000);
     return { configOut, writeOut, verify };
   });
@@ -329,8 +381,9 @@ export async function configRemoveDnsRedirect(dev: DeviceConfig, domain: string)
   validateDomain(domain);
 
   const result = await withSession(dev, async (s) => {
-    const configOut = await runCommand(s, `no ip dns redirect ${domain}`, 2000);
-    const writeOut = await runCommand(s, "write memory", 3000);
+    const step = new ConfigStep(s);
+    const configOut = await step.run(`no ip dns redirect ${domain}`, 2000);
+    const writeOut = await step.save();
     const verify = await runCommand(s, "show running-config", 4000);
     return { configOut, writeOut, verify };
   });
@@ -369,26 +422,60 @@ export async function configCreateVlan(
   const vlanName = `vlan${opts.vlanId}`;
   const dhcpServer = opts.dhcpServer ?? true;
 
+  const interfaceCommands = [
+    `interface ${vlanName}`,
+    `parent ${opts.parent}`,
+    `ip autoconfig ${dhcpServer ? "lan" : "lan-no-dhcp"}`,
+    `ip address ${opts.cidr}`,
+    `ip dhcp-server ${dhcpServer ? "on" : "off"}`,
+  ];
+  if (opts.dhcpScope) interfaceCommands.push(`ip dhcp-scope ${opts.dhcpScope}`);
+  if (opts.dhcpLease) interfaceCommands.push(`ip dhcp-lease ${opts.dhcpLease}`);
+  if (opts.description) interfaceCommands.push(`description "${opts.description}"`);
+
   const result = await withSession(dev, async (s) => {
+    const step = new ConfigStep(s);
     const commandsOut: string[] = [];
-    commandsOut.push(await runCommand(s, `interface ${vlanName}`, 2000));
-    commandsOut.push(await runCommand(s, `parent ${opts.parent}`, 2000));
-    commandsOut.push(
-      await runCommand(s, `ip autoconfig ${dhcpServer ? "lan" : "lan-no-dhcp"}`, 2000),
-    );
-    commandsOut.push(await runCommand(s, `ip address ${opts.cidr}`, 2000));
-    commandsOut.push(await runCommand(s, `ip dhcp-server ${dhcpServer ? "on" : "off"}`, 2000));
-    if (opts.dhcpScope) {
-      commandsOut.push(await runCommand(s, `ip dhcp-scope ${opts.dhcpScope}`, 2000));
+    let current = interfaceCommands[0]!;
+    // True from `interface vlan<id>` until a successful `end`.
+    let inInterface = false;
+    let failure: { err: unknown; command: string } | undefined;
+
+    try {
+      for (const cmd of interfaceCommands) {
+        current = cmd;
+        inInterface = true;
+        commandsOut.push(await step.run(cmd, 2000));
+      }
+      current = "end";
+      commandsOut.push(await step.run("end", 2000));
+      inInterface = false;
+    } catch (err) {
+      failure = { err, command: current };
+    } finally {
+      // Never leave the session in interface context after a failure.
+      if (inInterface && s.closed !== true) {
+        try {
+          await runCommand(s, "end", 2000);
+          inInterface = false;
+        } catch {
+          // handled below
+        }
+      }
+      if (inInterface) s.broken = true;
     }
-    if (opts.dhcpLease) {
-      commandsOut.push(await runCommand(s, `ip dhcp-lease ${opts.dhcpLease}`, 2000));
+
+    if (failure) {
+      throw new VlanPartialFailureError(
+        vlanName,
+        failure.command,
+        step.applied.filter((c) => c !== "end"),
+        !inInterface,
+        failure.err,
+      );
     }
-    if (opts.description) {
-      commandsOut.push(await runCommand(s, `description "${opts.description}"`, 2000));
-    }
-    commandsOut.push(await runCommand(s, "end", 2000));
-    const writeOut = await runCommand(s, "write memory", 3000);
+
+    const writeOut = await step.save();
     const runConfig = await runCommand(s, "show running-config", 4000);
     const summary = await runCommand(s, "show interface summary", 2000);
     return { commandsOut, writeOut, runConfig, summary };
@@ -419,8 +506,9 @@ export async function configDeleteVlan(dev: DeviceConfig, vlanId: number) {
   const vlanName = `vlan${vlanId}`;
 
   const result = await withSession(dev, async (s) => {
-    const configOut = await runCommand(s, `no interface ${vlanName}`, 2000);
-    const writeOut = await runCommand(s, "write memory", 3000);
+    const step = new ConfigStep(s);
+    const configOut = await step.run(`no interface ${vlanName}`, 2000);
+    const writeOut = await step.save();
     const runConfig = await runCommand(s, "show running-config", 4000);
     const summary = await runCommand(s, "show interface summary", 2000);
     return { configOut, writeOut, runConfig, summary };
