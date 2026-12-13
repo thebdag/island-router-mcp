@@ -68,3 +68,13 @@ commands[21]:
 - **Firmware updates (CLI 2.3.2 - 4.1):** there is no read-only “check for updates” show command. Use `island-axi configure update --confirm` (`update [<url>]`) — Island looks for newer firmware and installs if found. Baseline with `show version` / `show version history`. Stuck update: `configure clear-update --confirm`.
 - Install ambient context: `island-axi setup hooks`
 - Deep CLI reference: see skill `island-router-cli` in this repo (and https://docs.islandrouter.com/island-router-cli-2.3.2).
+
+## Cannot do
+
+Tell the user when a request needs one of these, instead of trying a workaround:
+
+- **Island users, groups, filters, schedules, pauses:** Island app only. The router CLI has no commands for them.
+- **Anything not in `island-axi configure --help`** (for example port forwarding, firewall, VPN setup, passwords and SSH keys, backup, restore, `rollback`, reboot): needs the Island app or a person in a direct SSH session as `admin`.
+- **Config through `show`:** `show` runs only allowlisted `show` commands.
+- **Unsaved changes:** every `configure` action saves with `write memory` at once (except firmware `update` and `clear-update`).
+- **Writes as `user`:** the `user` login is read-only. Writes need `admin`.

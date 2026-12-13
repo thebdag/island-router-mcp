@@ -19,7 +19,7 @@ Manage multiple Island Routers as a coordinated fleet — config backups, drift 
 - Managing multiple Island Routers across sites
 - Detecting configuration drift from approved baselines
 - Running compliance checks (NTP servers, DNS settings, syslog config, firewall state)
-- Automating scheduled config backups across all Island Routers
+- Automating scheduled config backups across all Island Routers (nothing here runs by itself; schedule it with cron or CI)
 - Generating fleet-wide status reports
 - Comparing configurations between Island Routers
 
@@ -145,8 +145,8 @@ Compare running configs against approved golden baselines.
 ```
 
 ### Recommended Actions
-1. If intentional: update baseline with `save-baseline hq-router`
-2. If unintentional: remediate with config commands to restore baseline
+1. If intentional: replace the baseline file you pass to `island-axi audit --baseline-file` with the current running-config
+2. If unintentional: fix it with the matching configure action, if one exists. Otherwise a person must fix it in the Island app or a direct SSH session. The audit lists steps; it never applies them.
 ```
 
 ### Save New Baseline
@@ -211,9 +211,10 @@ For each device in inventory:
 
 ### Backup via SCP (router-native)
 
+`write network` is a config command, so `island_query` `command` and `island-axi show` refuse it. Run it in a direct SSH session as `admin`:
+
 ```
-island_query → action: command, device_id: <id>,
-  command: "write network scp://backup@192.168.1.100/backups/<device-id>.cfg"
+write network scp://backup@192.168.1.100/backups/<device-id>.cfg
 ```
 
 ### Git-Based Config Versioning
@@ -238,14 +239,14 @@ Apply the same configuration change across multiple devices.
 2. **Verify** with `show running-config` on the test device
 3. **Apply** to remaining devices only after confirmation
 4. **Verify** all devices after application
-5. **Persist** with `write memory` only after full fleet verification
+5. **No fleet-wide save at the end:** each configure action runs `write memory` as soon as it succeeds, so change one router, verify it, then move to the next
 
 ### Example: Set NTP on All Devices
 
 ```
 For each device in fleet:
-  1. island-axi configure ntp time.cloudflare.com --confirm --device <id>
-     (or MCP island_configure action: ntp, server: "time.cloudflare.com", confirmation_phrase: "apply_change")
+  1. island-axi configure set-ntp --server time.cloudflare.com --confirm --device <id>
+     (or MCP island_configure action: set_ntp, params: { ntp_server: "time.cloudflare.com" }, confirmation_phrase: "apply_change")
   2. Verify: island_query → action: ntp (or `show ntp`)
   3. Automatically persisted via `write memory` by the configure action
 ```

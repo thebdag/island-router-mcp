@@ -193,7 +193,7 @@ island_query → action: neighbors
 
 The router's **history instance** system pushes data to a remote server on a schedule. This is the **recommended approach for production ETL** — zero SSH polling, no rate-limiting concerns.
 
-**Setup via SSH (or island_configure in future):**
+**Setup via a direct SSH session as `admin`:**
 
 ```bash
 # Create history instance for JSON export every hour
@@ -204,9 +204,7 @@ history traffic-etl utc
 write memory
 ```
 
-**Setup via MCP (using the `command` action for now):**
-
-> ⚠️ History instance management is not yet a dedicated `island_configure` action. Use direct SSH or the `command` action when available.
+> ⚠️ The agent tools cannot set up history instances. There is no `island_configure` action for it, and `command` runs only allowlisted `show` commands. Use a direct SSH session.
 
 **Receiver setup (on the target server):**
 

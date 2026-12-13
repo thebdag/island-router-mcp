@@ -57,13 +57,13 @@ Build an end-to-end log ingestion pipeline from Island Routers to Grafana for vi
 
 ## Step 1: Configure Syslog Source on Island Router
 
-Island Router config commands run from the **global prompt** (never wrap with `configure terminal` or `end`). Syslog severity levels are **numeric 0–7** (0=emerg, 1=alert, 2=crit, 3=err, 4=warning, 5=notice, 6=info, 7=debug).
+Island Router config commands run from the **global prompt** (never wrap with `configure terminal` or `end`). Syslog severity levels are **numeric 0–7** with Island's own names (0=critical system failure, 1=critical unrecoverable, 2=recoverable error, 3=less severe error, 4=warning, 5=informational, 6=debug, 7=verbose debug). Use 5 unless you need debug output.
 
 ### Method A: Island Router SSH CLI
 
 ```
 syslog server <receiver-ip>
-syslog level 6
+syslog level 5
 syslog protocol udp
 write memory
 ```
@@ -71,7 +71,7 @@ write memory
 ### Method B: Via `island-axi` CLI
 
 ```bash
-island-axi configure syslog <receiver-ip> --level 6 --protocol udp --confirm --device <device-id>
+island-axi configure set-syslog --server-ip <receiver-ip> --port 1514 --level 5 --protocol udp --confirm --device <device-id>
 ```
 
 ### Method C: Via MCP `island_configure`
@@ -79,11 +79,11 @@ island-axi configure syslog <receiver-ip> --level 6 --protocol udp --confirm --d
 ```json
 {
   "device_id": "island-edge-1",
-  "action": "syslog",
+  "action": "set_syslog",
   "params": {
-    "server": "<receiver-ip>",
-    "port": 514,
-    "level": 6,
+    "server_ip": "<receiver-ip>",
+    "port": 1514,
+    "level": 5,
     "protocol": "udp"
   },
   "confirmation_phrase": "apply_change"
@@ -115,6 +115,7 @@ scrape_configs:
   - job_name: syslog
     syslog:
       listen_address: 0.0.0.0:1514
+      listen_protocol: udp   # Promtail defaults to tcp
       idle_timeout: 60s
       label_structured_data: true
       labels:
@@ -130,6 +131,8 @@ scrape_configs:
         target_label: app
 
 ```
+
+> **Note:** Promtail's syslog receiver reads RFC 5424 messages; messages in the older RFC 3164 format are dropped ("expecting a version value" in the Promtail log).
 
 > **Note:** Promtail listens on port 1514 (not 514) to avoid needing root. Either configure the device to send to 1514, or use iptables to redirect 514 → 1514.
 

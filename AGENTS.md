@@ -36,6 +36,8 @@ island-axi (primary for agents)     MCP (optional adapter)
 | **AXI CLI** | `island-axi` / `node build/cli/island-axi.js` | **Primary** agent interface (TOON) | `--confirm` |
 | **MCP** | `node build/server.js` | Thin adapter for MCP-only hosts | `confirmation_phrase: "apply_change"` |
 
+What both surfaces cannot do (Island app-only objects, settings with no action, raw commands): README → "What it cannot do".
+
 Shared core (`src/core/`):
 
 - `query.ts` / `configure.ts` — all router actions (`dispatchQuery`, `dispatchConfigure`)

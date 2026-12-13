@@ -24,6 +24,8 @@ Plan safe firmware upgrades for Island Routers by analyzing config compatibility
 
 - Routine config changes without firmware change (use `island-router-cli` or `island-axi`)
 
+> **What the agent tools cover:** `firmware_snapshot` captures the before and after state, and `update` / `clear_update` start or stop a firmware update. They cannot run `rollback`, `write network` (SCP backup) or `reload`. Those runbook steps are manual, in a direct SSH session as `admin`.
+
 ---
 
 ## Upgrade Assessment Process
