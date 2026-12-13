@@ -159,6 +159,17 @@ claude mcp add-json --scope user island-router-mcp \
 
 **Configure:** `add_dhcp`, `remove_dhcp`, `set_syslog`, `remove_syslog`, `set_hostname`, `set_auto_update`, `update`, `clear_update`, `set_led`, `set_timezone`, `set_ntp`, `add_dns_redirect`, `remove_dns_redirect`, `create_vlan`, `delete_vlan`.
 
+### What it cannot do
+
+- **Island users, groups, filters, schedules, pauses and notifications, or device names.** These live only in the Island app. The router's SSH command line has no commands for them, so neither the MCP server nor `island-axi` can create or change them.
+- **Settings outside the configure actions above.** For example: port forwarding, firewall, VPN peers and VPN server, dynamic DNS, IPv6, addresses or DHCP on existing interfaces (only VLANs it creates), router passwords and SSH keys, backup, restore and `rollback`, reboot (`reload`), packages, history export setup, and factory reset. Use the Island app or a direct SSH session as `admin`.
+- **Any router command.** `command` runs only the allowlisted `show` commands in [`src/allowedCommands.ts`](src/allowedCommands.ts). It refuses config commands such as `write network` or `history ...`.
+- **A change without saving it.** Every configure action except `update` and `clear_update` runs `write memory` as soon as it succeeds. There is no "try it, then save" step.
+- **Writes with the read-only `user` login.** Configure actions need the `admin` login.
+- **Work on a schedule.** Audits, drift checks and config pulls run only when you or an agent call them. Use cron or CI to schedule them.
+- **First-time router access.** The SSH password must be set in the Island app before the server can connect. After failed logins the router refuses SSH for 60 seconds.
+- **Older syslog format in the local Grafana stack.** Its Promtail receiver reads RFC 5424 syslog. Messages in the older RFC 3164 format are dropped.
+
 Syslog `level` is a number 0–7. Config runs from the global prompt (`end` leaves interface context only) and is saved with `write memory`.
 
 Tool errors come back with `isError: true` and a JSON body (`error`, plus `help` or the action schema). To run the server for monitoring only, add `"ISLAND_READ_ONLY": "true"` to its `env`; `island_configure` then refuses every call and says so in its description.

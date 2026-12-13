@@ -9,6 +9,8 @@ description: |
 
 # Island Router CLI Skill
 
+> **Raw CLI, not the agent tools.** This skill documents the router's own commands for a direct SSH session. `island-axi` and the MCP server do not pass them through: reads are limited to allowlisted `show` commands, and writes to the configure actions in `island-axi configure --help`. Island users, groups, filters and schedules are not in the CLI at all; they live only in the Island app.
+
 ## Overview
 
 The Island Router uses a **stateful CLI** accessible over SSH (port 22) or serial
