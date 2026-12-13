@@ -360,15 +360,22 @@ describe("audit log", () => {
   it.skipIf(process.platform === "win32")(
     "tightens an existing ISLAND_AUDIT_LOG that other users can read to 0600",
     async () => {
-      fs.writeFileSync(TMP_AUDIT, "", { mode: 0o644 });
-      fs.chmodSync(TMP_AUDIT, 0o644);
+      const created = fs.openSync(TMP_AUDIT, "w", 0o644);
+      fs.fchmodSync(created, 0o644); // umask may have narrowed the create mode
+      fs.closeSync(created);
       configureAuditSink(undefined);
       vi.stubEnv("ISLAND_AUDIT_LOG", TMP_AUDIT);
       const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       await auditWriteAttempt({ surface: "mcp", action: "set_led" }, async () => "ok");
 
-      expect(fs.statSync(TMP_AUDIT).mode & 0o777).toBe(0o600);
-      expect(fs.readFileSync(TMP_AUDIT, "utf8")).toContain('"action":"set_led"');
+      // Stat and read through one fd so both checks see the same file.
+      const fd = fs.openSync(TMP_AUDIT, "r");
+      try {
+        expect(fs.fstatSync(fd).mode & 0o777).toBe(0o600);
+        expect(fs.readFileSync(fd, "utf8")).toContain('"action":"set_led"');
+      } finally {
+        fs.closeSync(fd);
+      }
       const output = stderr.mock.calls.map((c) => String(c[0])).join("");
       expect(output).toContain("permissions tightened to 0600");
       expect(output).not.toContain("[island-audit] {");
