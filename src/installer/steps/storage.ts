@@ -7,6 +7,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { InventoryError, parseDeviceInventory } from "../../devices.js";
 import type { DeviceConfig } from "../../islandSsh.js";
 import { resolveLocalPath } from "../../safePath.js";
 
@@ -17,6 +18,8 @@ export interface ExistingConfigState {
   envPath: string;
   observabilityDir: string;
   existingDevices: DeviceConfig[];
+  /** Set when devices.json exists but is unreadable, invalid JSON, or fails validation. */
+  inventoryProblem?: InventoryError;
 }
 
 export interface AtomicWriteHooks {
@@ -215,17 +218,51 @@ export function sanitizeDeviceEntry(device: DeviceConfig): DeviceConfig {
   return sanitized;
 }
 
-/** Read existing devices from `devicesPath`, returning an empty array if missing/unreadable. */
+/**
+ * Read existing devices from `devicesPath`.
+ * Missing file → `[]`. A file that exists but is unreadable, invalid JSON, or fails
+ * the inventory schema throws `InventoryError`, so it is never mistaken for an empty
+ * inventory and silently overwritten.
+ */
 export function readExistingDevices(devicesPath: string): DeviceConfig[] {
-  if (!fs.existsSync(devicesPath)) {
-    return [];
-  }
+  let raw: string;
   try {
-    const parsed = JSON.parse(fs.readFileSync(devicesPath, "utf8")) as unknown;
-    return Array.isArray(parsed) ? (parsed as DeviceConfig[]) : [];
-  } catch {
-    return [];
+    raw = fs.readFileSync(devicesPath, "utf8");
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return [];
+    throw new InventoryError(devicesPath, [`cannot read file (${code ?? "read failed"})`]);
   }
+  return parseDeviceInventory(raw, devicesPath);
+}
+
+const MAX_BACKUP_ATTEMPTS = 100;
+
+function backupTimestamp(now: Date): string {
+  return now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+}
+
+/**
+ * Move an unusable `devices.json` aside to `devices.json.corrupt-<UTC time>` (never
+ * overwriting an earlier backup) and return the backup path. Nothing is deleted.
+ */
+export function backupCorruptInventory(devicesPath: string, now: Date = new Date()): string {
+  const safePath = resolveLocalPath(devicesPath, "devices.json path");
+  const base = `${safePath}.corrupt-${backupTimestamp(now)}`;
+  for (let attempt = 1; attempt <= MAX_BACKUP_ATTEMPTS; attempt += 1) {
+    const target = attempt === 1 ? base : `${base}-${attempt}`;
+    try {
+      // COPYFILE_EXCL fails if the name is taken, so an earlier backup is never replaced
+      // (no check-then-rename race).
+      fs.copyFileSync(safePath, target, fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw err;
+    }
+    fs.unlinkSync(safePath);
+    return target;
+  }
+  throw new Error(`Could not pick a free backup name for ${safePath} (tried ${MAX_BACKUP_ATTEMPTS})`);
 }
 
 /** Detect pre-existing installer configuration under `configRoot` (REQ-NFR-002). */
@@ -235,7 +272,14 @@ export function detectExistingConfig(configRoot: string): ExistingConfigState {
   const envPath = path.join(resolved, ".env");
   const observabilityDir = path.join(resolved, "observability");
   const exists = fs.existsSync(devicesPath) || fs.existsSync(envPath);
-  const existingDevices = readExistingDevices(devicesPath);
+  let existingDevices: DeviceConfig[] = [];
+  let inventoryProblem: InventoryError | undefined;
+  try {
+    existingDevices = readExistingDevices(devicesPath);
+  } catch (err) {
+    if (!(err instanceof InventoryError)) throw err;
+    inventoryProblem = err;
+  }
 
   return {
     exists,
@@ -244,10 +288,14 @@ export function detectExistingConfig(configRoot: string): ExistingConfigState {
     envPath,
     observabilityDir,
     existingDevices,
+    ...(inventoryProblem ? { inventoryProblem } : {}),
   };
 }
 
-/** Idempotently upsert a device entry into `<configRoot>/devices.json`, making it the first (default) entry. */
+/**
+ * Idempotently upsert a device entry into `<configRoot>/devices.json`, making it the first (default) entry.
+ * Throws `InventoryError` (and writes nothing) when the existing file is unusable.
+ */
 export function upsertDeviceInventory(
   devicesPath: string,
   device: DeviceConfig,

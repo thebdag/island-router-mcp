@@ -10,7 +10,9 @@ import crypto from "node:crypto";
 import os from "node:os";
 import { promisify } from "node:util";
 import { installSessionStartHooks, sessionStartHookStatus } from "axi-sdk-js";
+import { auditWriteAttempt } from "../core/audit.js";
 import { configSyslog } from "../core/configure.js";
+import { assertWritesAllowed } from "../core/readOnly.js";
 import type { SecretStore } from "../credentialStore.js";
 import { withSession } from "../core/session.js";
 import { runCommand, type DeviceConfig } from "../islandSsh.js";
@@ -339,12 +341,23 @@ export function createDefaultRouterAdapter(): RouterAdapter {
         process.env["ROUTER_PASS"] = password;
       }
       try {
-        return await configSyslog(
-          device,
-          opts.serverIp,
-          opts.port,
-          opts.level,
-          opts.protocol,
+        // Same gate and audit trail as every other write surface.
+        return await auditWriteAttempt(
+          {
+            surface: "installer",
+            deviceId: device.id,
+            action: "set_syslog",
+            params: {
+              server_ip: opts.serverIp,
+              port: opts.port,
+              level: opts.level,
+              protocol: opts.protocol,
+            },
+          },
+          async () => {
+            assertWritesAllowed("set_syslog");
+            return configSyslog(device, opts.serverIp, opts.port, opts.level, opts.protocol);
+          },
         );
       } finally {
         if (password && device.authMethod === "password") {

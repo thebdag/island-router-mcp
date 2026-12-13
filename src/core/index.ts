@@ -4,7 +4,15 @@
  * MCP progressive discovery lives in actionCatalog.ts.
  */
 
-export { withSession } from "./session.js";
+export {
+  closeAllSessions,
+  configureSessionPool,
+  deviceLockKey,
+  sessionPoolEnabledFromEnv,
+  withDeviceLock,
+  withSession,
+  type SessionPoolOptions,
+} from "./session.js";
 export {
   validateMac,
   validateIp,
@@ -80,8 +88,32 @@ export {
   type ListActionsResult,
 } from "./actionCatalog.js";
 export {
+  auditWriteAttempt,
+  configureAuditSink,
+  describeAuditDestination,
+  markDenied,
+  redactParams,
+  redactString,
+  resolveAuditLogPath,
+  writeAuditRecord,
+  type AuditAttempt,
+  type AuditRecord,
+  type AuditSink,
+  type AuditStatus,
+  type AuditSurface,
+} from "./audit.js";
+export { assertWritesAllowed, isReadOnlyMode, ReadOnlyModeError } from "./readOnly.js";
+export {
+  assertCliSuccess,
+  CliCommandError,
+  findCliError,
+  VlanPartialFailureError,
+  type CliErrorContext,
+} from "./cliErrors.js";
+export {
   CONFIGURE_ACTIONS,
   type ConfigureAction,
+  type ConfigureContext,
   type ConfigureParams,
   type CreateVlanOptions,
   dispatchConfigure,

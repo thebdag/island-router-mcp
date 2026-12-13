@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import dotenv from "dotenv";
+import { z } from "zod";
 import type { DeviceConfig } from "./islandSsh.js";
 import { PathAccessError, resolveLocalPath } from "./safePath.js";
 
@@ -70,24 +71,228 @@ function readInventory(filePath: string): string {
   return fs.readFileSync(filePath, "utf8");
 }
 
-export function loadDevices(inventoryPath?: string): DeviceConfig[] {
-  const path = resolveInventoryPath(inventoryPath);
+// ─── Schema ──────────────────────────────────────────────────────────────────
 
-  try {
-    return JSON.parse(readInventory(path)) as DeviceConfig[];
-  } catch (error) {
-    if (error instanceof PathAccessError) throw error;
-    return [
-      {
-        id: process.env["ISLAND_DEVICE_ID"] ?? "island-default",
-        host: process.env["ROUTER_IP"] ?? process.env["ROUTER_HOST"] ?? "192.168.2.1", // NOSONAR
-        port: Number.parseInt(process.env["ROUTER_PORT"] ?? "22", 10),
-        username: process.env["ROUTER_USER"] ?? "admin",
-        authMethod: "password" as const,
-        description: "Default Island Router (from env)",
-      },
-    ];
+// `\s` already covers \t \n \v \f \r, so the control ranges skip \x09-\x0d.
+// eslint-disable-next-line no-control-regex
+const NO_SPACE_OR_CONTROL = /^[^\s\x00-\x08\x0e-\x1f\x7f]+$/;
+
+export const DeviceConfigSchema = z.object({
+  id: z.string().trim().min(1, "must be a non-empty string"),
+  host: z
+    .string()
+    .trim()
+    .min(1, "must be a non-empty hostname or IP address")
+    .regex(NO_SPACE_OR_CONTROL, "must not contain spaces or control characters"),
+  port: z
+    .number({ error: "must be a number" })
+    .int("must be a whole number")
+    .min(1, "must be between 1 and 65535")
+    .max(65535, "must be between 1 and 65535")
+    .default(22),
+  username: z
+    .string()
+    .min(1, "must be a non-empty string")
+    .regex(NO_SPACE_OR_CONTROL, "must not contain spaces or control characters"),
+  authMethod: z.enum(["password", "key"], { error: 'must be "password" or "key"' }),
+  privateKeyPath: z.string().min(1, "must be a non-empty path").optional(),
+  hostKeyFingerprint: z.string().min(1, "must be a non-empty fingerprint").optional(),
+  description: z.string().optional(),
+});
+
+interface DuplicateId {
+  index: number;
+  id: string;
+  firstIndex: number;
+}
+
+/** Find entries whose (trimmed) `id` repeats an earlier entry's id. */
+function findDuplicateIds(items: readonly unknown[]): DuplicateId[] {
+  const firstIndex = new Map<string, number>();
+  const duplicates: DuplicateId[] = [];
+  items.forEach((item, index) => {
+    const raw = (item as { id?: unknown } | null)?.id;
+    if (typeof raw !== "string" || raw.trim() === "") return;
+    const id = raw.trim();
+    const seen = firstIndex.get(id);
+    if (seen === undefined) {
+      firstIndex.set(id, index);
+    } else {
+      duplicates.push({ index, id, firstIndex: seen });
+    }
+  });
+  return duplicates;
+}
+
+function duplicateMessage(dup: DuplicateId): string {
+  return `duplicate id '${dup.id}' (also used by entry ${dup.firstIndex})`;
+}
+
+export const DeviceInventorySchema = z
+  .array(DeviceConfigSchema, { error: "must be a JSON array of device objects" })
+  .superRefine((devices, ctx) => {
+    for (const dup of findDuplicateIds(devices)) {
+      ctx.addIssue({ code: "custom", path: [dup.index, "id"], message: duplicateMessage(dup) });
+    }
+  });
+
+/** `devices.json` exists but cannot be read, is not valid JSON, or fails the schema. */
+export class InventoryError extends Error {
+  readonly path: string;
+  readonly issues: readonly string[];
+
+  constructor(filePath: string, issues: readonly string[]) {
+    super(
+      `Invalid device inventory '${filePath}': ${issues.join("; ")}. ` +
+        "Fix the file (see devices.example.json) or remove it to use the ROUTER_IP / ROUTER_USER env fallback.",
+    );
+    this.name = "InventoryError";
+    this.path = filePath;
+    this.issues = [...issues];
   }
+}
+
+function formatIssuePath(issuePath: readonly PropertyKey[]): string {
+  let out = "";
+  for (const part of issuePath) {
+    if (typeof part === "number") {
+      out += `[${part}]`;
+    } else {
+      const separator = out ? "." : "";
+      out += `${separator}${String(part)}`;
+    }
+  }
+  return out || "(root)";
+}
+
+/** Describe a JSON syntax error by position only: V8 messages quote file content (maybe secrets). */
+function describeJsonError(raw: string, err: unknown): string {
+  const message = err instanceof Error ? err.message : "";
+  const lineCol = /line (\d+) column (\d+)/.exec(message);
+  if (lineCol) return `invalid JSON at line ${lineCol[1]}, column ${lineCol[2]}`;
+  const position = /position (\d+)/.exec(message);
+  if (position) {
+    const offset = Number(position[1]);
+    const before = raw.slice(0, offset);
+    const line = before.split("\n").length;
+    const column = offset - before.lastIndexOf("\n");
+    return `invalid JSON at line ${line}, column ${column}`;
+  }
+  return "invalid JSON (check for trailing commas, comments, or unquoted keys)";
+}
+
+/** Parse and validate inventory text. Throws `InventoryError` naming the file and every issue. */
+export function parseDeviceInventory(raw: string, filePath: string): DeviceConfig[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new InventoryError(filePath, [describeJsonError(raw, err)]);
+  }
+
+  const result = DeviceInventorySchema.safeParse(parsed);
+  if (!result.success) {
+    const issues = result.error.issues.map(
+      (issue) => `${formatIssuePath(issue.path)}: ${issue.message}`,
+    );
+    // Zod skips the array-level duplicate check when an entry is invalid; report duplicates anyway.
+    if (Array.isArray(parsed)) {
+      for (const dup of findDuplicateIds(parsed)) {
+        const issue = `[${dup.index}].id: ${duplicateMessage(dup)}`;
+        if (!issues.includes(issue)) issues.push(issue);
+      }
+    }
+    throw new InventoryError(filePath, issues);
+  }
+  return result.data as DeviceConfig[];
+}
+
+/** The single env-based device used when no inventory file exists. */
+export function defaultDeviceFromEnv(env: NodeJS.ProcessEnv = process.env): DeviceConfig {
+  return {
+    id: env["ISLAND_DEVICE_ID"] ?? "island-default",
+    host: env["ROUTER_IP"] ?? env["ROUTER_HOST"] ?? "192.168.2.1", // NOSONAR
+    port: Number.parseInt(env["ROUTER_PORT"] ?? "22", 10),
+    username: env["ROUTER_USER"] ?? "admin",
+    authMethod: "password" as const,
+    description: "Default Island Router (from env)",
+  };
+}
+
+function errorCode(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException | undefined)?.code;
+}
+
+/**
+ * Load and validate `devices.json`.
+ * - File missing (ENOENT): one env-based default device.
+ * - File present but unreadable, invalid JSON, or failing the schema: throws `InventoryError`.
+ */
+export function loadDevices(inventoryPath?: string): DeviceConfig[] {
+  const filePath = resolveInventoryPath(inventoryPath);
+
+  let raw: string;
+  try {
+    raw = readInventory(filePath);
+  } catch (err) {
+    if (errorCode(err) === "ENOENT") {
+      return [defaultDeviceFromEnv()];
+    }
+    throw new InventoryError(filePath, [
+      `cannot read file (${errorCode(err) ?? (err instanceof Error ? err.message : String(err))})`,
+    ]);
+  }
+  return parseDeviceInventory(raw, filePath);
+}
+
+export interface InventoryLoader {
+  /** Current devices; re-reads the file only when it changed since the last call. */
+  (): DeviceConfig[];
+  /** Path the last call resolved (for banners and messages). */
+  readonly lastPath: string | undefined;
+  /** True when the last call used the env fallback (no inventory file). */
+  readonly usingEnvFallback: boolean;
+}
+
+/**
+ * Inventory loader for long-running processes (the MCP server): each call checks
+ * the file's mtime/size/inode and reloads only when it changed, so edits to
+ * devices.json apply without a restart. A broken edit throws on every call until
+ * it is fixed; nothing invalid is cached.
+ */
+export function createInventoryLoader(inventoryPath?: string): InventoryLoader {
+  let cache: { key: string; devices: DeviceConfig[] } | undefined;
+  let lastPath: string | undefined;
+  let usingEnvFallback = false;
+
+  const load = (): DeviceConfig[] => {
+    const filePath = resolveInventoryPath(inventoryPath);
+    lastPath = filePath;
+
+    let key: string;
+    try {
+      const stat = fs.statSync(filePath);
+      key = `${filePath}|${stat.mtimeMs}|${stat.size}|${stat.ino}`;
+    } catch (err) {
+      if (errorCode(err) !== "ENOENT") {
+        throw new InventoryError(filePath, [`cannot read file (${errorCode(err) ?? "stat failed"})`]);
+      }
+      key = `${filePath}|missing`;
+    }
+
+    if (cache?.key === key) return cache.devices;
+
+    const devices = loadDevices(filePath);
+    usingEnvFallback = key.endsWith("|missing");
+    cache = { key, devices };
+    return devices;
+  };
+
+  Object.defineProperties(load, {
+    lastPath: { get: () => lastPath },
+    usingEnvFallback: { get: () => usingEnvFallback },
+  });
+  return load as InventoryLoader;
 }
 
 export function getDeviceOrThrow(devices: DeviceConfig[], deviceId: string): DeviceConfig {

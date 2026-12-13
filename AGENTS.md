@@ -40,7 +40,8 @@ Shared core (`src/core/`):
 
 - `query.ts` / `configure.ts` — all router actions (`dispatchQuery`, `dispatchConfigure`)
 - `actionCatalog.ts` — MCP discovery (list/describe/param pick + error schemas)
-- `session.ts` / `validate.ts` / `syslog.ts`
+- `session.ts` (per-router mutex, MCP session pool) / `validate.ts` / `syslog.ts`
+- `cliErrors.ts` (stop before `write memory` on router errors) / `audit.ts` / `readOnly.ts`
 - Plus `src/devices.ts`, `islandSsh.ts`, `parsers/*`, `allowedCommands.ts`
 
 When you add a capability: implement once in `src/core/`, add an `ActionSpec` in `actionCatalog.ts`, then wire MCP enums + AXI command presentation.
@@ -70,7 +71,7 @@ New router capability?
    ├─ ActionSpec in src/core/actionCatalog.ts
    ├─ MCP: CONFIGURE_ACTIONS + confirmation_phrase; params via catalog
    ├─ AXI: configure <kebab> + --confirm presentation
-   └─ Global prompt → write memory → verify
+   └─ Global prompt → assertCliSuccess (ConfigStep) → write memory → verify
 ```
 
 ## Commands agents should run

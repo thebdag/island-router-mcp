@@ -69,7 +69,9 @@ export function hasLlmCredentials(model?: string | BaseLlm): boolean {
 export function createIslandAdkTools(deps: AgentToolDependencies = {}): BaseTool[] {
   const getDevices = deps.loadDevicesFn ?? (() => loadDevices());
   const runQuery = deps.queryFn ?? dispatchQuery;
-  const runConfigure = deps.configureFn ?? dispatchConfigure;
+  const runConfigure =
+    deps.configureFn ??
+    ((dev: DeviceConfig, params: ConfigureParams) => dispatchConfigure(dev, params, { surface: "agent" }));
 
   const listDevicesTool = new FunctionTool({
     name: "island_list_devices",

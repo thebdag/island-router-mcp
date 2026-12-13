@@ -9,6 +9,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { isReadOnlyMode } from "../../core/readOnly.js";
 import { SYSLOG_LEVEL_NAMES } from "../../core/syslog.js";
 import { validateIp } from "../../core/validate.js";
 import type { DeviceConfig } from "../../islandSsh.js";
@@ -503,8 +504,17 @@ export async function runGrafanaStep(
   const syslogTarget = `${receiverIp}:${syslogPort} (${syslogProtocol}, level ${syslogLevel} - ${SYSLOG_LEVEL_NAMES[syslogLevel] ?? "info"})`;
   let syslogConfigured = false;
 
+  const pushLaterCommand = axiCommand(
+    deps.serverEntrypoint,
+    `configure set-syslog --server-ip ${receiverIp} --port ${syslogPort} --level ${syslogLevel} --protocol ${syslogProtocol} --confirm`,
+  );
+
   // REQ-019: Request explicit confirmation before mutating Island Router syslog via configSyslog()
-  if (ctx.device && ctx.routerVerified) {
+  if (ctx.device && ctx.routerVerified && isReadOnlyMode()) {
+    prompts.info(
+      `ISLAND_READ_ONLY is on, so the router syslog push was skipped and nothing was changed on the router. After turning it off, push it with: ${pushLaterCommand}`,
+    );
+  } else if (ctx.device && ctx.routerVerified) {
     const confirmPush = unwrapPrompt(
       prompts,
       await prompts.confirm({
@@ -550,7 +560,7 @@ export async function runGrafanaStep(
         ]);
         syslogSpin.stop(`Router syslog push failed: ${safeMsg}`, "warn");
         prompts.info(
-          `You can apply it later via: ${axiCommand(deps.serverEntrypoint, `configure set-syslog --server-ip ${receiverIp} --port ${syslogPort} --level ${syslogLevel} --protocol ${syslogProtocol} --confirm`)}`,
+          `You can apply it later via: ${pushLaterCommand}`,
         );
       }
     } else {
@@ -558,7 +568,7 @@ export async function runGrafanaStep(
     }
   } else {
     prompts.info(
-      `Router SSH was not verified in this session. Push syslog later with: ${axiCommand(deps.serverEntrypoint, `configure set-syslog --server-ip ${receiverIp} --port ${syslogPort} --level ${syslogLevel} --protocol ${syslogProtocol} --confirm`)}`,
+      `Router SSH was not verified in this session. Push syslog later with: ${pushLaterCommand}`,
     );
   }
 

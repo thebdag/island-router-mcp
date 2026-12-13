@@ -1,0 +1,282 @@
+/**
+ * Structured audit log for write (configure) attempts.
+ *
+ * One JSON line per attempt — success, failure, or denial — written to stderr as
+ * `[island-audit] {...}`, or appended to the file named by `ISLAND_AUDIT_LOG`
+ * (confined to the working or home directory). Never written to stdout: stdout
+ * carries the MCP protocol and AXI's TOON output.
+ *
+ * Params are redacted before logging: secret-looking keys, URL credentials and
+ * secret query parameters never reach the log.
+ */
+
+import { AsyncLocalStorage } from "node:async_hooks";
+import fs from "node:fs";
+import { resolveLocalPath } from "../safePath.js";
+
+export type AuditSurface = "mcp" | "axi" | "agent" | "installer" | "core";
+export type AuditStatus = "ok" | "error" | "denied";
+
+export interface AuditRecord {
+  timestamp: string;
+  surface: AuditSurface;
+  device_id: string | null;
+  action: string;
+  params: Record<string, unknown>;
+  status: AuditStatus;
+  duration_ms: number;
+  error?: string;
+}
+
+export interface AuditAttempt {
+  surface: AuditSurface;
+  deviceId?: string | null;
+  action: string;
+  params?: unknown;
+}
+
+/** Where audit lines go. Tests may replace it with `configureAuditSink`. */
+export type AuditSink = (line: string) => void;
+
+const AUDIT_PREFIX = "[island-audit]";
+const REDACTED = "[REDACTED]";
+const MAX_STRING_LENGTH = 256;
+const MAX_ERROR_LENGTH = 1_000;
+const MAX_DEPTH = 4;
+
+// Names are compared after lower-casing and dropping everything but letters and
+// digits, so `api_key`, `API-Key` and `apiKey` all read as `apikey`.
+const SECRET_NAME_FRAGMENTS = [
+  "pass", // password, passwd, passphrase
+  "secret", // client_secret
+  "token", // access_token
+  "apikey",
+  "privatekey",
+  "credential",
+  "cookie",
+  "sessionid",
+  "signature",
+  "authorization",
+];
+const SECRET_EXACT_NAMES = new Set(["key", "sig", "auth"]);
+// `auth` as a word part (authKey, x-auth, oauth) but not `author`/`authority`.
+const AUTH_PART_RE = /auth(?!o)/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/g;
+const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi;
+// One query/fragment parameter: separator, raw name, raw value.
+const QUERY_PARAM_RE = /([?&;#])([^=&;#\s]+)=([^&;#\s]*)/g;
+
+/** True when a parameter or field name looks like it holds a secret. */
+export function isSecretName(name: string): boolean {
+  const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (SECRET_EXACT_NAMES.has(normalized) || AUTH_PART_RE.test(normalized)) return true;
+  return SECRET_NAME_FRAGMENTS.some((fragment) => normalized.includes(fragment));
+}
+
+function decodeName(raw: string): string {
+  try {
+    return decodeURIComponent(raw.replaceAll("+", " "));
+  } catch {
+    return raw;
+  }
+}
+
+/** Redact URL credentials and secret query parameters (names may be %-encoded). */
+function redactUrlSecrets(text: string): string {
+  return text
+    .replace(URL_USERINFO_RE, `$1${REDACTED}@`)
+    .replace(QUERY_PARAM_RE, (match, sep: string, name: string) =>
+      isSecretName(decodeName(name)) ? `${sep}${name}=${REDACTED}` : match,
+    );
+}
+
+// ─── Redaction ───────────────────────────────────────────────────────────────
+
+/** Redact credentials embedded in a string value and bound its length. */
+export function redactString(value: string): string {
+  let out = redactUrlSecrets(value).replace(CONTROL_CHARS_RE, " ");
+  if (out.length > MAX_STRING_LENGTH) {
+    out = `${out.slice(0, MAX_STRING_LENGTH)}…`;
+  }
+  return out;
+}
+
+function redactValue(value: unknown, depth: number): unknown {
+  if (value === null || value === undefined) return value ?? null;
+  if (typeof value === "string") return redactString(value);
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (depth >= MAX_DEPTH) return "[TRUNCATED]";
+  if (Array.isArray(value)) return value.slice(0, 50).map((v) => redactValue(v, depth + 1));
+  if (typeof value === "object") {
+    return redactObject(value as Record<string, unknown>, depth + 1);
+  }
+  if (typeof value === "bigint") return value.toString();
+  return `[${typeof value}]`;
+}
+
+function redactObject(obj: Record<string, unknown>, depth: number): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(obj)) {
+    if (val === undefined) continue;
+    out[key] = isSecretName(key) ? REDACTED : redactValue(val, depth);
+  }
+  return out;
+}
+
+/** Sanitize action params for the audit log. The `action` key is logged separately. */
+export function redactParams(params: unknown): Record<string, unknown> {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return {};
+  const { action: _action, ...rest } = params as Record<string, unknown>;
+  return redactObject(rest, 0);
+}
+
+// ─── Sink ────────────────────────────────────────────────────────────────────
+
+let sinkOverride: AuditSink | undefined;
+let lastWarning: string | undefined;
+
+/** Replace the audit sink (tests). Pass undefined to restore the default. */
+export function configureAuditSink(sink: AuditSink | undefined): void {
+  sinkOverride = sink;
+}
+
+function warnOnce(message: string): void {
+  if (message === lastWarning) return;
+  lastWarning = message;
+  process.stderr.write(`${AUDIT_PREFIX} warning: ${message}\n`);
+}
+
+/** Resolve `ISLAND_AUDIT_LOG` to a confined path, or null for stderr. Throws on a rejected path. */
+export function resolveAuditLogPath(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = env["ISLAND_AUDIT_LOG"]?.trim();
+  if (!raw) return null;
+  return resolveLocalPath(raw, "ISLAND_AUDIT_LOG path");
+}
+
+/** Human-readable audit destination for startup banners. */
+export function describeAuditDestination(env: NodeJS.ProcessEnv = process.env): string {
+  try {
+    return resolveAuditLogPath(env) ?? "stderr";
+  } catch (err) {
+    return `stderr (ISLAND_AUDIT_LOG rejected: ${err instanceof Error ? err.message : String(err)})`;
+  }
+}
+
+function defaultSink(line: string): void {
+  let filePath: string | null = null;
+  try {
+    filePath = resolveAuditLogPath();
+  } catch (err) {
+    warnOnce(
+      `ISLAND_AUDIT_LOG rejected (${err instanceof Error ? err.message : String(err)}); writing audit records to stderr`,
+    );
+  }
+
+  if (filePath) {
+    try {
+      appendPrivate(filePath, `${line}\n`);
+      return;
+    } catch (err) {
+      const reason =
+        err instanceof AuditFileError ? err.message : ((err as NodeJS.ErrnoException).code ?? "write failed");
+      warnOnce(`cannot append to ISLAND_AUDIT_LOG (${reason}); writing audit records to stderr`);
+    }
+  }
+  process.stderr.write(`${AUDIT_PREFIX} ${line}\n`);
+}
+
+class AuditFileError extends Error {}
+
+/**
+ * Append to the audit file, keeping it owner-only. `mode` only applies when the
+ * file is created, so an existing file that others can read is tightened to 0600
+ * first; if that fails (e.g. another user owns it) nothing is written.
+ */
+function appendPrivate(filePath: string, text: string): void {
+  const fd = fs.openSync(filePath, "a", 0o600);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new AuditFileError("not a regular file");
+    if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) {
+      try {
+        fs.fchmodSync(fd, 0o600);
+      } catch {
+        throw new AuditFileError("readable by other users and cannot be restricted to 0600");
+      }
+      warnOnce("ISLAND_AUDIT_LOG was readable by other users; permissions tightened to 0600");
+    }
+    fs.writeSync(fd, text);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/** Emit one audit record as a single JSON line. Never throws. */
+export function writeAuditRecord(record: AuditRecord): void {
+  try {
+    const line = JSON.stringify(record);
+    (sinkOverride ?? defaultSink)(line);
+  } catch {
+    // Auditing must never break the write path it observes.
+  }
+}
+
+// ─── Attempt tracking ────────────────────────────────────────────────────────
+
+const deniedErrors = new WeakSet<object>();
+const activeAttempt = new AsyncLocalStorage<AuditAttempt>();
+
+/** Mark an error as a policy denial (read-only mode, missing confirmation). */
+export function markDenied<E extends Error>(err: E): E {
+  deniedErrors.add(err);
+  return err;
+}
+
+function isDenied(err: unknown): boolean {
+  return typeof err === "object" && err !== null && deniedErrors.has(err);
+}
+
+function errorMessage(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  const redacted = redactUrlSecrets(message).replace(CONTROL_CHARS_RE, " ");
+  return redacted.length > MAX_ERROR_LENGTH ? `${redacted.slice(0, MAX_ERROR_LENGTH)}…` : redacted;
+}
+
+/**
+ * Run one write attempt and audit its outcome (ok / error / denied).
+ * Nested calls (an adapter wrapping `dispatchConfigure`) are recorded once, by
+ * the outermost attempt. `attempt` is read when the record is written, so the
+ * caller may fill in `deviceId` / `params` once it has resolved them.
+ */
+export async function auditWriteAttempt<T>(
+  attempt: AuditAttempt,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (activeAttempt.getStore()) {
+    return fn();
+  }
+
+  const started = Date.now();
+  const record = (status: AuditStatus, err?: unknown): void => {
+    writeAuditRecord({
+      timestamp: new Date().toISOString(),
+      surface: attempt.surface,
+      device_id: attempt.deviceId ?? null,
+      action: attempt.action,
+      params: redactParams(attempt.params),
+      status,
+      duration_ms: Date.now() - started,
+      ...(err === undefined ? {} : { error: errorMessage(err) }),
+    });
+  };
+
+  try {
+    const result = await activeAttempt.run(attempt, fn);
+    record("ok");
+    return result;
+  } catch (err) {
+    record(isDenied(err) ? "denied" : "error", err);
+    throw err;
+  }
+}

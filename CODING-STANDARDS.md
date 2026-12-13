@@ -19,7 +19,8 @@ Development conventions for the Island Router MCP Server + `island-axi` CLI.
 ```
 src/
   core/                 # ★ Shared router actions (source of truth)
-  server.ts             # Thin MCP adapter — progressive meta-tools
+  server.ts             # MCP stdio entrypoint (banner, pool, shutdown)
+  mcpServer.ts          # Thin MCP adapter — progressive meta-tools
   devices.ts            # Shared device inventory loader (cwd + ~/.island-router fallback)
   allowedCommands.ts    # Shared show allowlist
   islandSsh.ts          # SSH session lifecycle — no business logic
@@ -29,7 +30,7 @@ src/
 ```
 
 - **core/** — implement new router ops here (`dispatchQuery` / `dispatchConfigure`) and add an `ActionSpec` in `actionCatalog.ts`.
-- **server.ts** — MCP schemas + call into core; no SSH/business logic.
+- **mcpServer.ts / server.ts** — MCP schemas + call into core; no SSH/business logic.
 - **cli/** — flag parsing, truncation, `help[]`; call core via `callCore()`.
 - **Parsers** — pure `(raw: string) => StructuredType[]`. No SSH / I/O imports.
 - **islandSsh.ts** — connection + command execution only.
@@ -67,7 +68,7 @@ Every new router capability should land on **both** surfaces unless intentionall
 ### Adding a write (configure) action
 
 1. Validate in **`src/core/validate.ts`** before SSH.
-2. Handler + `CONFIGURE_ACTIONS` / `dispatchConfigure` in **`src/core/configure.ts`**.
+2. Handler + `CONFIGURE_ACTIONS` / `dispatchConfigure` in **`src/core/configure.ts`** (run config commands through `ConfigStep` so router errors stop before `write memory`).
 3. **`ActionSpec` in `src/core/actionCatalog.ts`**. Do not add per-action fields to `island_configure`.
 4. MCP: confirmation_phrase only in `server.ts`; dispatch into core with `params`.
 5. AXI: `configure <kebab-action>` flags + `--confirm`, map to snake_case core action.
@@ -175,10 +176,13 @@ All write tools must:
 3. Issue config commands **directly at the global prompt** — do NOT use `configure terminal` or `end`.
 4. Call `write memory` after applying **configuration** changes. Exceptions: `update` / `clear_update` (firmware lifecycle, not running-config).
 5. Return verification output (e.g., `show ip dhcp-reservations` after adding a reservation; `show version` after `update`).
+6. Check every config command's output with `assertCliSuccess` (use the `ConfigStep` helper in `configure.ts`) so a router error stops the action **before** `write memory`. Never return `applied/configured/removed/deleted: true` after an error.
+7. Multi-step interface changes must leave interface context (`end`) in a `finally` block on failure.
+8. `dispatchConfigure` enforces `ISLAND_READ_ONLY` and writes the audit record; adapters pass `{ surface }` and may wrap with `auditWriteAttempt` to audit pre-dispatch failures (nested attempts log once). Any write that calls a `config*` function directly (the installer's syslog push) must do the same: `auditWriteAttempt` + `assertWritesAllowed`.
 
 ### Error Handling
 
-- MCP: return structured JSON for action errors (`error`, schema fields, `help`) so the model can retry without a throw. Device/transport failures may still throw.
+- MCP: return structured JSON for action errors (`error`, schema fields, `help`) with `isError: true` so the model can retry without a throw.
 - AXI: throw `AxiError` with code + suggestions (stdout structured error).
 - Validate inputs early (before opening SSH sessions).
 - Use `withSession()` to guarantee `closeSession()` runs even on errors.
@@ -206,9 +210,11 @@ All write tools must:
 2. **Always send `terminal length 0`** after connecting to disable the pager.
 3. **Always use `withSession()`** wrapper in tool handlers for cleanup guarantees.
 4. **Pager handling**: `runCommand()` auto-dismisses `--More--` prompts. If you add new pager strings, update `PAGER_PROMPTS` in `islandSsh.ts`.
-5. **Prompt detection**: The `PROMPT_RE` regex matches `Router#`, `Router(config)#`, etc. Update it if the hostname changes.
+5. **Prompt detection**: Reads end as soon as the output's last line matches `PROMPT_LINE_RE` (`Router#`, `Router(vlan10)#`, after ANSI stripping), then a short settle window. The `waitMs` argument is only a silence fallback for unrecognized prompts; long-running writes that can pause mid-output (firmware `update`) pass `requirePrompt: true` so silence never counts as done. Every read also has a hard timeout and rejects at once if the channel closes or errors.
 6. **Rate-limiting**: The router enforces strict SSH rate-limiting after failed authentication attempts. If connections start failing with auth errors, wait 60+ seconds before retrying.
 7. **Password quoting**: Router passwords may contain special characters (`!`, `@`, `^`, `&`). In `.env` files, wrap them in single quotes.
+8. **Serialization**: `withSession()` holds a per-router (host:port) mutex. Never call `withSession()` for the same router from inside another `withSession()` callback (it would deadlock).
+9. **Session reuse**: only the MCP server enables the idle pool (`configureSessionPool`). A session that failed, was marked `broken`, or whose prompt probe shows interface context is closed, never reused.
 
 ## CLI Syntax Corrections
 
@@ -291,6 +297,9 @@ Keep `.agent/skills/island-axi/SKILL.md` and `skills/island-axi/SKILL.md` identi
 | `ROUTER_PORT` | Fallback port | `22` |
 | `ROUTER_USER` | Fallback username | `admin` |
 | `ISLAND_DEVICE_ID` | Fallback device ID | `island-default` |
+| `ISLAND_READ_ONLY` | `true`/`1` refuses every configure action before SSH (`src/core/readOnly.ts`) | off |
+| `ISLAND_AUDIT_LOG` | Append write-audit JSON lines to this file (confined via `resolveLocalPath`) | stderr |
+| `ISLAND_SSH_POOL` | `off` disables MCP-server SSH session reuse | on (MCP server only) |
 
 `ROUTER_IP` takes precedence over `ROUTER_HOST`. Never hardcode or log secrets.
 

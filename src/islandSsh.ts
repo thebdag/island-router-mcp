@@ -41,10 +41,17 @@ export interface DeviceConfig {
 
 // ─── Prompt & pager constants ────────────────────────────────────────────────
 
-const PROMPT_SUFFIXES = ["#", ">", "$"] as const;
+/**
+ * A bare CLI prompt on its own line (matched against ANSI-stripped text):
+ * `Router#`, `Router>`, `island-1(vlan10)#`.
+ */
+const PROMPT_LINE_RE = /^[\w.-]+(?:\([^)\r\n]*\))?[#>$]$/;
 
-/** Regex that matches a CLI prompt at the end of buffered output */
-const PROMPT_RE = /(?:[\w.-]+(?:\([^)]*\))?[#>$])\s*$/;
+/** Prompts longer than this are treated as output, not a prompt. */
+const MAX_PROMPT_LENGTH = 64;
+
+/** How much of the buffer tail to scan for a trailing prompt. */
+const PROMPT_SCAN_TAIL = 1024;
 
 /** Pager strings the router emits mid-output — we auto-dismiss with a space */
 const PAGER_PROMPTS = [
@@ -53,6 +60,13 @@ const PAGER_PROMPTS = [
   "--- more ---",
   "Press any key",
 ] as const;
+
+/**
+ * ANSI / VT100 escape sequences: CSI (`ESC [ … final`), OSC (`ESC ] … BEL|ST`),
+ * charset selection (`ESC ( B`), and two-byte `ESC <char>` sequences (`ESC =`, `ESC M`).
+ */
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[()*+][0-9A-Za-z]|[0-~])/g;
 
 /** Reject ASCII control characters (including CR, LF, NUL, ESC) before writing to the shell */
 // eslint-disable-next-line no-control-regex
@@ -63,6 +77,10 @@ const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 export interface ShellSession {
   conn: Client;
   channel: ClientChannel;
+  /** Set once the channel or connection has closed or errored. */
+  closed?: boolean;
+  /** Set when a read failed mid-command (timeout, pager overflow); state unknown, never reuse. */
+  broken?: boolean;
 }
 
 export interface CommandResult {
@@ -501,8 +519,9 @@ export async function resolveRouterPassword(
  *  - Verifies the SSH host key against hostKeyFingerprint or known_hosts
  *  - Connects via password or SSH key
  *  - Opens a wide interactive shell (220×50)
- *  - Waits for the initial banner/prompt
+ *  - Waits for the initial banner and first prompt
  *  - Sends `terminal length 0` to disable paging
+ *  - Tracks channel/connection close and error events on the session
  */
 export async function openSession(
   device: DeviceConfig,
@@ -517,6 +536,9 @@ export async function openSession(
     port: device.port,
     username: device.username,
     readyTimeout: timeoutMs,
+    // Detect half-open TCP connections (matters for pooled sessions).
+    keepaliveInterval: 10_000,
+    keepaliveCountMax: 3,
     hostVerifier: createHostVerifier(device, {
       onResult: (result) => {
         if (!result.verified && result.reason) {
@@ -541,46 +563,84 @@ export async function openSession(
     connectConfig.password = await resolveRouterPassword(device, password);
   }
 
+  const startedAt = Date.now();
+
   return new Promise<ShellSession>((resolve, reject) => {
+    let settled = false;
+    let session: ShellSession | undefined;
+
+    const fail = (err: Error): void => {
+      if (session) session.closed = true;
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        conn.end();
+      } catch {
+        // ignore
+      }
+      reject(err);
+    };
+
     const timer = setTimeout(() => {
-      conn.end();
-      reject(new Error(`SSH connection to ${device.host} timed out after ${timeoutMs}ms`));
+      fail(new Error(`SSH connection to ${device.host} timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
     conn.on("error", (err) => {
-      clearTimeout(timer);
       if (hostKeyFailureReason) {
-        reject(new Error(hostKeyFailureReason, { cause: err }));
+        fail(new Error(hostKeyFailureReason, { cause: err }));
         return;
       }
-      reject(err);
+      fail(err);
+    });
+    conn.on("close", () => {
+      if (session) session.closed = true;
     });
 
     conn.on("ready", () => {
       // Request an interactive shell with a wide terminal
-      conn.shell({ rows: 50, cols: 220, term: "vt100" }, async (err, channel) => {
+      conn.shell({ rows: 50, cols: 220, term: "vt100" }, (err, channel) => {
         if (err) {
-          clearTimeout(timer);
-          conn.end();
-          return reject(err);
+          fail(err);
+          return;
         }
 
-        const session: ShellSession = { conn, channel };
+        const active: ShellSession = { conn, channel, closed: false, broken: false };
+        session = active;
+        // Permanent listeners: record the lifecycle, and make sure an `error` event
+        // can never crash the process (EventEmitter throws on unhandled `error`).
+        channel.on("close", () => {
+          active.closed = true;
+        });
+        channel.on("error", () => {
+          active.closed = true;
+        });
 
-        try {
-          // Wait for the initial banner/MOTD and first prompt
-          await drain(channel, 2000);
+        const remaining = (): number => Math.max(1_000, timeoutMs - (Date.now() - startedAt));
 
-          // Disable pager so all output streams without --More-- prompts
-          await runCommand(session, "terminal length 0", 1000);
+        void (async () => {
+          try {
+            // Wait for the banner/MOTD and first prompt (returns as soon as the prompt shows).
+            await readUntilPrompt(active, {
+              label: "login banner",
+              idleMs: 2_000,
+              timeoutMs: remaining(),
+            });
 
-          clearTimeout(timer);
-          resolve(session);
-        } catch (initErr) {
-          clearTimeout(timer);
-          conn.end();
-          reject(initErr);
-        }
+            // Disable pager so all output streams without --More-- prompts
+            await runCommand(active, "terminal length 0", 1_000, 30, { timeoutMs: remaining() });
+
+            if (settled) {
+              closeSession(active);
+              return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            resolve(active);
+          } catch (initErr) {
+            fail(initErr instanceof Error ? initErr : new Error(String(initErr)));
+          }
+        })();
       });
     });
 
@@ -592,6 +652,7 @@ export async function openSession(
  * Close the SSH session cleanly.
  */
 export function closeSession(session: ShellSession): void {
+  session.closed = true;
   try {
     session.channel.end();
   } catch {
@@ -604,108 +665,418 @@ export function closeSession(session: ShellSession): void {
   }
 }
 
-// ─── I/O helpers ─────────────────────────────────────────────────────────────
+/** True when the session's channel and connection have not closed or errored. */
+export function isSessionOpen(session: ShellSession): boolean {
+  return session.closed !== true;
+}
 
-/**
- * Read all pending data from the shell channel until silence.
- * Returns the accumulated buffer as a string.
- */
-function drain(channel: ClientChannel, waitMs = 500): Promise<string> {
-  return new Promise((resolve) => {
-    let buf = "";
-    let timer: ReturnType<typeof setTimeout>;
+// ─── Output cleaning ─────────────────────────────────────────────────────────
 
-    const resetTimer = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        channel.removeListener("data", onData);
-        resolve(buf);
-      }, waitMs);
-    };
-
-    const onData = (data: Buffer) => {
-      buf += data.toString("utf8");
-      resetTimer();
-    };
-
-    channel.on("data", onData);
-    resetTimer();
-  });
+/** Remove ANSI / VT100 escape sequences (colors, cursor moves, charset switches). */
+export function stripAnsi(text: string): string {
+  return text.replace(ANSI_ESCAPE_RE, "");
 }
 
 /**
- * Check if output ends with a CLI prompt (Router#, Router(config)#, etc.)
+ * Normalize raw terminal output into plain text:
+ *  - strips ANSI/VT100 escape sequences
+ *  - applies backspaces (`a\bb` → `b`)
+ *  - normalizes CRLF to LF, and treats a lone CR as "overwrite this line"
  */
-function endsWithPrompt(text: string): boolean {
-  const trimmed = text.trimEnd();
-  return PROMPT_RE.test(trimmed) ||
-    PROMPT_SUFFIXES.some((s) => trimmed.endsWith(s));
+export function cleanTerminalOutput(raw: string): string {
+  let text = stripAnsi(raw);
+
+  // Apply backspaces: each one erases the preceding character on the same line.
+  if (text.includes("\b")) text = applyBackspaces(text);
+
+  // CRLF → LF, and a bare CR returns to the line start (later text overwrites).
+  if (text.includes("\r")) {
+    text = text
+      .split("\n")
+      .map((line) => {
+        let end = line.length;
+        while (end > 0 && line[end - 1] === "\r") end -= 1;
+        const visible = line.slice(0, end);
+        return visible.slice(visible.lastIndexOf("\r") + 1);
+      })
+      .join("\n");
+  }
+  return text;
+}
+
+function applyBackspaces(text: string): string {
+  const out: string[] = [];
+  for (const ch of text) {
+    if (ch !== "\b") {
+      out.push(ch);
+    } else if (out.length > 0 && out[out.length - 1] !== "\n") {
+      out.pop();
+    }
+  }
+  return out.join("");
+}
+
+/** True when `line` (already cleaned) is a bare CLI prompt such as `Router#` or `Router(vlan10)#`. */
+export function isPromptLine(line: string): boolean {
+  const trimmed = line.trim();
+  return trimmed.length > 0 && trimmed.length <= MAX_PROMPT_LENGTH && PROMPT_LINE_RE.test(trimmed);
 }
 
 /**
- * Check if output contains any pager prompt that needs dismissing.
+ * Return the prompt when `raw` output ends with one (no trailing newline), else null.
+ * Only the tail is inspected so long outputs stay cheap to scan.
  */
+export function matchTrailingPrompt(raw: string): string | null {
+  const tail = cleanTerminalOutput(raw.slice(-PROMPT_SCAN_TAIL));
+  const lastLine = tail.slice(tail.lastIndexOf("\n") + 1);
+  return isPromptLine(lastLine) ? lastLine.trim() : null;
+}
+
+/** True when the prompt shows a sub-context, e.g. `Router(vlan10)#` (interface context). */
+export function isSubContextPrompt(prompt: string): boolean {
+  const p = prompt.trim();
+  const close = p.length - 2;
+  if (close < 1 || !"#>$".includes(p[close + 1]!) || p[close] !== ")") return false;
+  const open = p.lastIndexOf("(", close);
+  return open !== -1 && !p.slice(open + 1, close).includes(")");
+}
+
 function containsPager(text: string): boolean {
   const lower = text.toLowerCase();
   return PAGER_PROMPTS.some((p) => lower.includes(p.toLowerCase()));
 }
 
-// ─── Command execution ──────────────────────────────────────────────────────
-
-async function collectCommandOutput(
-  channel: ClientChannel,
-  waitMs: number,
-  maxPages: number,
-  page = 0,
-  output = "",
-): Promise<string> {
-  if (page >= maxPages) return output;
-
-  const chunk = await drain(channel, waitMs);
-  const allOutput = output + chunk;
-
-  if (containsPager(chunk)) {
-    channel.write(" ");
-    await new Promise<void>((resolve) => setTimeout(resolve, 300));
-    return collectCommandOutput(channel, waitMs, maxPages, page + 1, allOutput);
+/** Remove pager prompt tokens from a line. Returns null when nothing but a pager prompt remains. */
+function removePagerTokens(line: string): string | null {
+  let result = line;
+  let removed = false;
+  for (const pager of PAGER_PROMPTS) {
+    const lower = pager.toLowerCase();
+    let idx = result.toLowerCase().indexOf(lower);
+    while (idx !== -1) {
+      removed = true;
+      result = result.slice(0, idx) + result.slice(idx + pager.length);
+      idx = result.toLowerCase().indexOf(lower);
+    }
   }
+  if (removed && result.trim().length === 0) return null;
+  return result;
+}
 
-  if (endsWithPrompt(allOutput) || chunk.length === 0) {
-    return allOutput;
-  }
-
-  return collectCommandOutput(channel, waitMs, maxPages, page + 1, allOutput);
+function isEchoLine(trimmed: string, cmd: string): boolean {
+  if (trimmed === cmd) return true;
+  if (!trimmed.endsWith(cmd)) return false;
+  // `Router#show version` — prompt and echo on the same line
+  return isPromptLine(trimmed.slice(0, trimmed.length - cmd.length));
 }
 
 /**
- * Send a single command to the Island Router CLI and return its output.
+ * Strip ANSI escapes, the echoed command line, bare prompt lines, and pager
+ * artifacts from raw shell output.
+ */
+export function stripCommandEcho(raw: string, cmd: string): string {
+  const command = stripAnsi(cmd).trim();
+  const filtered: string[] = [];
+  let echoRemoved = false;
+
+  for (const rawLine of cleanTerminalOutput(raw).split("\n")) {
+    const line = removePagerTokens(rawLine);
+    if (line === null) continue;
+    const trimmed = line.trim();
+
+    if (!echoRemoved && command.length > 0 && isEchoLine(trimmed, command)) {
+      echoRemoved = true;
+      continue;
+    }
+    if (isPromptLine(trimmed)) continue;
+
+    filtered.push(line);
+  }
+
+  return filtered.join("\n").trim();
+}
+
+// ─── Prompt-driven reader ────────────────────────────────────────────────────
+
+export interface ReadOptions {
+  /** Used in error messages (usually the command). */
+  label?: string;
+  /**
+   * Silence fallback: resolve after this many ms without data even when no prompt
+   * was recognized (keeps unusual prompts working). 0 disables the fallback.
+   */
+  idleMs?: number;
+  /** Hard deadline in ms. The read rejects when it passes. */
+  timeoutMs?: number;
+  /** Maximum pager prompts to dismiss before giving up. */
+  maxPages?: number;
+  /** Quiet window after a prompt match before resolving (guards against chunk splits). */
+  settleMs?: number;
+  /** Text to write to the channel once listeners are attached (e.g. `show version\n`). */
+  send?: string;
+}
+
+export interface ReadResult {
+  output: string;
+  /** The prompt the output ended with, or null when the read ended on silence. */
+  prompt: string | null;
+}
+
+/** The SSH channel or connection closed/errored while a command was running. */
+export class SshSessionClosedError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "SshSessionClosedError";
+  }
+}
+
+/** The router did not return to a prompt before the hard timeout. */
+export class SshCommandTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SshCommandTimeoutError";
+  }
+}
+
+const DEFAULT_SETTLE_MS = 100;
+const MIN_HARD_TIMEOUT_MS = 60_000;
+
+function defaultHardTimeout(idleMs: number): number {
+  return Math.max(MIN_HARD_TIMEOUT_MS, idleMs * 10);
+}
+
+type Listener = (...args: unknown[]) => void;
+
+interface EventSource {
+  on(event: string, listener: Listener): unknown;
+  removeListener(event: string, listener: Listener): unknown;
+}
+
+function asEventSource(value: unknown): EventSource | null {
+  if (
+    value &&
+    typeof (value as EventSource).on === "function" &&
+    typeof (value as EventSource).removeListener === "function"
+  ) {
+    return value as EventSource;
+  }
+  return null;
+}
+
+/**
+ * Read shell output until it ends with a CLI prompt.
  *
- * Automatically dismisses pager prompts (--More--, press RETURN, etc.)
- * so multi-page output is fully captured.
+ * Resolves as soon as a prompt is seen (after a short settle window), dismisses
+ * pager prompts, falls back to `idleMs` of silence for unrecognized prompts, and
+ * rejects immediately if the channel closes or errors mid-read.
+ */
+export async function readUntilPrompt(
+  session: ShellSession,
+  options: ReadOptions = {},
+): Promise<ReadResult> {
+  const label = options.label ?? "command";
+  const idleMs = options.idleMs ?? 1_500;
+  const timeoutMs = options.timeoutMs ?? defaultHardTimeout(idleMs);
+  const maxPages = options.maxPages ?? 30;
+  const settleMs = options.settleMs ?? DEFAULT_SETTLE_MS;
+
+  if (!isSessionOpen(session)) {
+    throw new SshSessionClosedError(`SSH session is closed; cannot read output of '${label}'`);
+  }
+
+  const { channel } = session;
+  const sources: Array<{ source: EventSource; event: string; listener: Listener }> = [];
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  let hardTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const listen = (target: unknown, event: string, listener: Listener): void => {
+    const source = asEventSource(target);
+    if (!source) return;
+    source.on(event, listener);
+    sources.push({ source, event, listener });
+  };
+
+  try {
+    return await new Promise<ReadResult>((resolve, reject) => {
+      let buf = "";
+      let scanFrom = 0;
+      let pages = 0;
+      let done = false;
+
+      const finish = (result: ReadResult): void => {
+        if (done) return;
+        done = true;
+        resolve(result);
+      };
+      const fail = (err: Error): void => {
+        if (done) return;
+        done = true;
+        reject(err);
+      };
+
+      const armIdle = (): void => {
+        if (idleMs <= 0) return;
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          finish({ output: buf, prompt: matchTrailingPrompt(buf) });
+        }, idleMs);
+      };
+
+      const onData = (data: unknown): void => {
+        buf += Buffer.isBuffer(data) ? data.toString("utf8") : String(data);
+        clearTimeout(settleTimer);
+        armIdle();
+
+        const fresh = buf.slice(scanFrom);
+        if (containsPager(stripAnsi(fresh))) {
+          scanFrom = buf.length;
+          pages += 1;
+          if (pages > maxPages) {
+            session.broken = true;
+            fail(new Error(`Output of '${label}' exceeded ${maxPages} pager pages`));
+            return;
+          }
+          channel.write(" ");
+          return;
+        }
+
+        const prompt = matchTrailingPrompt(buf);
+        if (prompt !== null) {
+          settleTimer = setTimeout(() => finish({ output: buf, prompt }), settleMs);
+        }
+      };
+
+      const onClose = (): void => {
+        session.closed = true;
+        fail(
+          new SshSessionClosedError(
+            `SSH session closed while waiting for output of '${label}'`,
+          ),
+        );
+      };
+
+      const onError = (err: unknown): void => {
+        session.closed = true;
+        const message = err instanceof Error ? err.message : String(err);
+        fail(
+          new SshSessionClosedError(
+            `SSH session error while waiting for output of '${label}': ${message}`,
+            { cause: err },
+          ),
+        );
+      };
+
+      listen(channel, "data", onData);
+      listen(channel, "close", onClose);
+      listen(channel, "end", onClose);
+      listen(channel, "error", onError);
+      listen(session.conn, "close", onClose);
+      listen(session.conn, "error", onError);
+
+      hardTimer = setTimeout(() => {
+        session.broken = true;
+        fail(
+          new SshCommandTimeoutError(
+            `Timed out after ${timeoutMs}ms waiting for the router prompt after '${label}'`,
+          ),
+        );
+      }, timeoutMs);
+
+      armIdle();
+
+      if (options.send !== undefined) {
+        try {
+          channel.write(options.send);
+        } catch (err) {
+          onError(err);
+        }
+      }
+    });
+  } finally {
+    clearTimeout(idleTimer);
+    clearTimeout(settleTimer);
+    clearTimeout(hardTimer);
+    for (const { source, event, listener } of sources) {
+      source.removeListener(event, listener);
+    }
+  }
+}
+
+// ─── Command execution ──────────────────────────────────────────────────────
+
+export interface CommandOptions {
+  /** Hard deadline in ms (default: max(60s, waitMs × 10)). */
+  timeoutMs?: number;
+  /** Quiet window after a prompt match before resolving. */
+  settleMs?: number;
+  /**
+   * Only a prompt ends the read: silence never counts as "done". Use for
+   * long-running writes (firmware update) that can pause mid-output; the read
+   * then rejects at the hard timeout if the prompt never returns.
+   */
+  requirePrompt?: boolean;
+}
+
+/**
+ * Send a single command to the Island Router CLI and return its cleaned output.
+ *
+ * Returns as soon as the router prints its prompt. Dismisses pager prompts
+ * (--More--, press RETURN, etc.), rejects immediately if the SSH session drops,
+ * and rejects after a hard timeout.
  *
  * @param session  Active shell session
  * @param cmd      CLI command string (no trailing newline)
- * @param waitMs   Milliseconds to wait for output after each read
+ * @param waitMs   Silence fallback in ms, used only when no prompt is recognized
+ *                 (ignored with `options.requirePrompt`)
  * @param maxPages Maximum pager pages to auto-advance (safety limit)
+ * @param options  Hard timeout and settle window overrides
  */
 export async function runCommand(
   session: ShellSession,
   cmd: string,
   waitMs = 1500,
   maxPages = 30,
+  options: CommandOptions = {},
 ): Promise<string> {
   if (CONTROL_CHAR_RE.test(cmd)) {
     throw new Error("Invalid CLI command: contains control characters or newlines");
   }
+  if (!isSessionOpen(session)) {
+    throw new SshSessionClosedError(`SSH session is closed; cannot run '${cmd}'`);
+  }
 
-  const { channel } = session;
+  const { output } = await readUntilPrompt(session, {
+    label: cmd,
+    idleMs: options.requirePrompt ? 0 : waitMs,
+    maxPages,
+    timeoutMs: options.timeoutMs ?? defaultHardTimeout(waitMs),
+    settleMs: options.settleMs,
+    send: `${cmd}\n`,
+  });
 
-  // Send the command
-  channel.write(cmd + "\n");
+  return stripCommandEcho(output, cmd);
+}
 
-  const allOutput = await collectCommandOutput(channel, waitMs, maxPages);
-
-  return stripCommandEcho(allOutput, cmd);
+/**
+ * Send an empty line and wait for the prompt. Used to check that a reused
+ * session is alive and back at a prompt. Returns the prompt.
+ */
+export async function probeSession(session: ShellSession, timeoutMs = 5_000): Promise<string> {
+  if (!isSessionOpen(session)) {
+    throw new SshSessionClosedError("SSH session is closed");
+  }
+  const { prompt } = await readUntilPrompt(session, {
+    label: "(prompt probe)",
+    idleMs: 0,
+    timeoutMs,
+    settleMs: 50,
+    send: "\n",
+  });
+  if (!prompt) {
+    throw new Error("SSH session did not return a prompt");
+  }
+  return prompt;
 }
 
 /**
@@ -715,47 +1086,11 @@ export async function runCommands(
   session: ShellSession,
   commands: Array<{ cmd: string; waitMs?: number }>,
 ): Promise<Record<string, string>> {
-  return runCommandsSequentially(session, commands);
-}
-
-async function runCommandsSequentially(
-  session: ShellSession,
-  commands: Array<{ cmd: string; waitMs?: number }>,
-  index = 0,
-  results: Record<string, string> = {},
-): Promise<Record<string, string>> {
-  const command = commands[index];
-  if (!command) return results;
-
-  results[command.cmd] = await runCommand(session, command.cmd, command.waitMs);
-  return runCommandsSequentially(session, commands, index + 1, results);
-}
-
-// ─── Output cleaning ─────────────────────────────────────────────────────────
-
-/**
- * Strip the echoed command line and trailing prompt from raw output.
- */
-function stripCommandEcho(raw: string, cmd: string): string {
-  const lines = raw.split("\n");
-  const filtered: string[] = [];
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-
-    // Skip echoed command
-    if (trimmed === cmd.trim()) continue;
-
-    // Skip prompt-only lines
-    if (PROMPT_RE.test(trimmed) && trimmed.length < 40) continue;
-
-    // Skip pager artifacts
-    if (PAGER_PROMPTS.some((p) => trimmed.toLowerCase().includes(p.toLowerCase()))) continue;
-
-    filtered.push(line);
+  const results: Record<string, string> = {};
+  for (const command of commands) {
+    results[command.cmd] = await runCommand(session, command.cmd, command.waitMs);
   }
-
-  return filtered.join("\n").trim();
+  return results;
 }
 
 // ─── Convenience: one-shot command ───────────────────────────────────────────

@@ -38,8 +38,13 @@ island-router-mcp/
 │   │   ├── fleet.ts          # Deterministic compliance, context-aware drift & remediation
 │   │   ├── firmware.ts       # Pre/post-upgrade snapshots, regression diff & runbooks
 │   │   ├── actionCatalog.ts  # MCP list/describe + param pick
-│   │   ├── session.ts / validate.ts / syslog.ts / index.ts
-│   ├── server.ts             # Thin MCP adapter (4 meta-tools)
+│   │   ├── cliErrors.ts      # Router error detection before write memory
+│   │   ├── audit.ts          # Write-attempt JSONL audit log (redacted)
+│   │   ├── readOnly.ts       # ISLAND_READ_ONLY guard
+│   │   ├── session.ts        # withSession: per-router mutex + optional idle pool
+│   │   ├── validate.ts / syslog.ts / index.ts
+│   ├── server.ts             # MCP stdio entrypoint
+│   ├── mcpServer.ts          # Thin MCP adapter (4 meta-tools)
 │   ├── devices.ts            # Shared inventory
 │   ├── allowedCommands.ts    # Shared show allowlist (edit once)
 │   ├── islandSsh.ts          # SSH interactive shell
@@ -75,8 +80,9 @@ island-router-mcp/
 | `src/core/` | Shared router actions | imported |
 | `src/cli/install.ts` | Guided installer (default `npx` bin) | `npx island-router-mcp` / `node build/cli/install.js` |
 | `src/cli/island-axi.ts` | AXI CLI (primary for agents) | `node build/cli/island-axi.js` |
-| `src/server.ts` | Thin MCP adapter | `npm start` / `node build/server.js` |
-| `src/devices.ts` | Inventory load | imported |
+| `src/server.ts` | MCP stdio entrypoint | `npm start` / `node build/server.js` |
+| `src/mcpServer.ts` | Thin MCP adapter (`createIslandMcpServer`) | imported |
+| `src/devices.ts` | Inventory load + Zod validation + reload loader | imported |
 | `src/allowedCommands.ts` | Show allowlist | imported |
 | `src/islandSsh.ts` | SSH session | imported |
 | `src/parsers/*.ts` | Output parsers | imported |
@@ -137,7 +143,7 @@ Index: `.agent/skills/README.md`.
 
 **Read:** tool/CLI → `openSession` → `runCommand` → parser → JSON/TOON → `closeSession`
 
-**Write:** validate → global-prompt config cmd → `write memory` → verify show → structured result
+**Write:** read-only check → validate → global-prompt config cmd → `assertCliSuccess` → `write memory` → verify show → structured result (audited)
 
 ## Extend checklist (summary)
 
