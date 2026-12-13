@@ -4,6 +4,8 @@
  *
  * - Per-router async mutex: calls to the same router (host:port) run one at a
  *   time, so concurrent writes can never interleave or race on `write memory`.
+ * - Cross-process lock (`routerLock.ts`): other Island Router programs on this
+ *   machine wait for the same router too (up to 60 s, then `RouterBusyError`).
  * - Optional idle session pool (off by default; the long-running MCP server turns
  *   it on). A session is reused only when its last use succeeded, it is still
  *   open, and a probe shows it back at the global prompt. Anything else is closed.
@@ -18,6 +20,7 @@ import {
   type DeviceConfig,
   type ShellSession,
 } from "../islandSsh.js";
+import { withRouterLock } from "./routerLock.js";
 
 // ─── Per-router mutex ────────────────────────────────────────────────────────
 
@@ -174,7 +177,8 @@ export async function withSession<T>(
 ): Promise<T> {
   const key = deviceLockKey(device);
 
-  return withDeviceLock(key, async () => {
+  // In-process FIFO first, then the cross-process file lock.
+  return withDeviceLock(key, () => withRouterLock(key, async () => {
     const usePool = poolSettings.enabled && password === undefined;
     const identity = deviceIdentity(device);
 
@@ -200,5 +204,5 @@ export async function withSession<T>(
         closeSession(session);
       }
     }
-  });
+  }));
 }

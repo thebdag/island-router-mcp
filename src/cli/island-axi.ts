@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runAxiCli } from "axi-sdk-js";
+import { configureRouterLock } from "../core/routerLock.js";
 import { loadDefaultEnv } from "../devices.js";
 
 import { COMMAND_HELP, TOP_LEVEL_HELP } from "./help.js";
@@ -43,6 +44,7 @@ function readVersion(): string {
 }
 
 loadDefaultEnv();
+configureRouterLock({ owner: "island-axi" });
 
 await runAxiCli({
   description: "Query and configure Island Routers over SSH with token-efficient TOON output",

@@ -213,7 +213,7 @@ All write tools must:
 5. **Prompt detection**: Reads end as soon as the output's last line matches `PROMPT_LINE_RE` (`Router#`, `Router(vlan10)#`, after ANSI stripping), then a short settle window. The `waitMs` argument is only a silence fallback for unrecognized prompts; long-running writes that can pause mid-output (firmware `update`) pass `requirePrompt: true` so silence never counts as done. Every read also has a hard timeout and rejects at once if the channel closes or errors.
 6. **Rate-limiting**: The router enforces strict SSH rate-limiting after failed authentication attempts. If connections start failing with auth errors, wait 60+ seconds before retrying.
 7. **Password quoting**: Router passwords may contain special characters (`!`, `@`, `^`, `&`). In `.env` files, wrap them in single quotes.
-8. **Serialization**: `withSession()` holds a per-router (host:port) mutex. Never call `withSession()` for the same router from inside another `withSession()` callback (it would deadlock).
+8. **Serialization**: `withSession()` holds a per-router (host:port) mutex and then the cross-process lock file (`src/core/routerLock.ts`), so other Island programs wait too (60 s, then `RouterBusyError`). Never call `withSession()` for the same router from inside another `withSession()` callback (it would deadlock). Entrypoints name themselves with `configureRouterLock({ owner })`.
 9. **Session reuse**: only the MCP server enables the idle pool (`configureSessionPool`). A session that failed, was marked `broken`, or whose prompt probe shows interface context is closed, never reused.
 
 ## CLI Syntax Corrections
@@ -300,6 +300,8 @@ Keep `.agent/skills/island-axi/SKILL.md` and `skills/island-axi/SKILL.md` identi
 | `ISLAND_READ_ONLY` | `true`/`1` refuses every configure action before SSH (`src/core/readOnly.ts`) | off |
 | `ISLAND_AUDIT_LOG` | Append write-audit JSON lines to this file (confined via `resolveLocalPath`) | stderr |
 | `ISLAND_SSH_POOL` | `off` disables MCP-server SSH session reuse | on (MCP server only) |
+| `ISLAND_LOCK_DIR` | Cross-process router lock directory (confined via `resolveLocalPath`) | `~/.island-router/locks` |
+| `ISLAND_LIVE_TEST` / `ISLAND_LIVE_DEVICE` | `1` enables the read-only live suite (`npm run test:live`); device id to test | off / first device |
 
 `ROUTER_IP` takes precedence over `ROUTER_HOST`. Never hardcode or log secrets.
 

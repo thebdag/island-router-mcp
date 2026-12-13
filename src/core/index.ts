@@ -14,6 +14,14 @@ export {
   type SessionPoolOptions,
 } from "./session.js";
 export {
+  configureRouterLock,
+  lockFileName,
+  RouterBusyError,
+  withRouterLock,
+  type RouterLockHolder,
+  type RouterLockOptions,
+} from "./routerLock.js";
+export {
   validateMac,
   validateIp,
   validateSafe,
@@ -90,6 +98,7 @@ export {
 export {
   auditWriteAttempt,
   configureAuditSink,
+  currentAuditAction,
   describeAuditDestination,
   markDenied,
   redactParams,

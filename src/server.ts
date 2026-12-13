@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { createInventoryLoader, loadDefaultEnv } from "./devices.js";
 import {
   closeAllSessions,
+  configureRouterLock,
   configureSessionPool,
   describeAuditDestination,
   isReadOnlyMode,
@@ -60,6 +61,7 @@ const server = createIslandMcpServer({ version: serverVersion, getDevices: loadI
 // The MCP server is long-running, so reuse idle SSH sessions (ISLAND_SSH_POOL=off disables).
 const sshPoolEnabled = sessionPoolEnabledFromEnv();
 configureSessionPool({ enabled: sshPoolEnabled });
+configureRouterLock({ owner: "island-mcp-server" });
 
 let shutdownStarted = false;
 

@@ -45,6 +45,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:live": "npm run build && vitest run --config vitest.live.config.ts",
     "verify:invariants": "node scripts/verify-repo-invariants.mjs",
     "verify:pack": "node scripts/smoke-pack.mjs",
     "prepack": "npm run build",

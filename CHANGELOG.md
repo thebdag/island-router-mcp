@@ -22,13 +22,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 - Docs: skill examples that named commands or parameters that do not exist now match the tools (`set-syslog --server-ip`, `set_syslog` with `server_ip`, `set-ntp --server`, `set_ntp` with `ntp_server`, no `save-baseline`). Examples that sent config commands such as `write network` or `history ...` through `command` (which only runs allowlisted `show` commands) now say to use a direct SSH session. Syslog examples use level 5 (informational on Island, 6 is debug), and the Promtail example sets `listen_protocol: udp`. `SECURITY.md` lists `0.8.x` as the supported line.
 
 ### Changed
-- Calls to the same router (host:port) run one at a time, so concurrent writes cannot interleave.
+- Calls to the same router (host:port) run one at a time, so concurrent writes cannot interleave. This now also holds across programs: the MCP server, `island-axi`, the ADK agents and setup share a lock file per router (`~/.island-router/locks`, or `ISLAND_LOCK_DIR`). A call waits up to 60 s for another program, then fails with `Router … is busy` (`ROUTER_BUSY` in `island-axi`, `router_busy: true` over MCP) naming the holder; nothing is sent to the router. Locks left by a crashed program are cleared automatically.
 - The MCP server reuses an idle SSH session for up to 30 seconds (only after a successful call and a prompt check at the global prompt); `ISLAND_SSH_POOL=off` turns this off. Sessions close on SIGINT/SIGTERM or when the MCP host closes stdio. `island-axi` still opens one connection per command.
 - The MCP server re-reads `devices.json` when it changes, so inventory edits apply without a restart.
 - `island-axi` loads `devices.json` only when a command needs it and reports problems as `CONFIG_ERROR`; router rejections are `ROUTER_REJECTED`.
 - MCP tool registration moved from `src/server.ts` to `src/mcpServer.ts` (`createIslandMcpServer`); `src/server.ts` is the stdio entrypoint.
 - Docs: the README has a "What it cannot do" section (Island app-only users, groups, filters and schedules; settings with no configure action; raw commands; unsaved changes; the read-only `user` login; scheduling; first-time access; RFC 3164 syslog in the local Grafana stack). The shipped `island-axi` skill has a matching "Cannot do" list, and the CLI, fleet, firmware, traffic ETL and observability skills say which steps need the Island app or a direct SSH session.
 
+
+### Added
+- `npm run test:live`: opt-in, read-only checks against a real router (`ISLAND_LIVE_TEST=1`). Never part of `npm test` or CI.
 ---
 
 ## [0.8.0] — 2026-12-11
