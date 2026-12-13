@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { InstallerDeps, PromptAdapter } from "../src/installer/prompts.js";
 import type { SecretStore } from "../src/credentialStore.js";
-import { loadDevices, resolveDevice, resolveInventoryPath } from "../src/devices.js";
+import { InventoryError, loadDevices, resolveDevice, resolveInventoryPath } from "../src/devices.js";
 import {
   buildMcpServerEntry,
   detectAiHosts,
@@ -14,8 +14,11 @@ import {
 import { migrateEnvPassword, readEnvFile } from "../src/installer/steps/credentials.js";
 import {
   atomicWriteFileSync,
+  backupCorruptInventory,
+  detectExistingConfig,
   ensureConfigRoot,
   formatEnvValue,
+  readExistingDevices,
   upsertDeviceInventory,
   upsertEnvFile,
   validateConfigRootInput,
@@ -407,5 +410,75 @@ describe("installer storage, confinement, and AI client patching", () => {
       platform: "linux",
     });
     expect(agRes.status).toBe("configured");
+  });
+
+  describe("unusable devices.json is never silently overwritten", () => {
+    const ROUTER = {
+      id: "island-edge-1",
+      host: "192.168.2.1",
+      port: 22,
+      username: "admin",
+      authMethod: "password" as const,
+    };
+
+    function inventoryPath(): string {
+      const dir = ensureConfigRoot(path.join(tempHome, ".island-router"));
+      return path.join(dir, "devices.json");
+    }
+
+    it("reads a missing file as empty and a valid file as its devices", () => {
+      const devicesPath = inventoryPath();
+      expect(readExistingDevices(devicesPath)).toEqual([]);
+      fs.writeFileSync(devicesPath, JSON.stringify([ROUTER]));
+      expect(readExistingDevices(devicesPath)).toEqual([ROUTER]);
+    });
+
+    it("throws InventoryError for broken JSON or invalid entries, without quoting file content", () => {
+      const devicesPath = inventoryPath();
+      fs.writeFileSync(devicesPath, '[{"id": "edge", "note": hunter2}]');
+      expect(() => readExistingDevices(devicesPath)).toThrow(InventoryError);
+      expect(() => readExistingDevices(devicesPath)).not.toThrow(/hunter2/);
+
+      fs.writeFileSync(devicesPath, JSON.stringify([{ id: "edge", host: "192.168.2.1" }]));
+      expect(() => readExistingDevices(devicesPath)).toThrow(/\[0\]\.username/);
+    });
+
+    it("upsertDeviceInventory refuses to replace an unusable file and leaves its bytes alone", () => {
+      const devicesPath = inventoryPath();
+      const broken = '[{"id": "edge-old", "host": "192.168.2.9",';
+      fs.writeFileSync(devicesPath, broken);
+      expect(() => upsertDeviceInventory(devicesPath, ROUTER)).toThrow(InventoryError);
+      expect(fs.readFileSync(devicesPath, "utf8")).toBe(broken);
+    });
+
+    it("detectExistingConfig reports the problem instead of an empty inventory", () => {
+      const devicesPath = inventoryPath();
+      fs.writeFileSync(devicesPath, "{ not json");
+      const state = detectExistingConfig(path.dirname(devicesPath));
+      expect(state.exists).toBe(true);
+      expect(state.existingDevices).toEqual([]);
+      expect(state.inventoryProblem).toBeInstanceOf(InventoryError);
+      expect(state.inventoryProblem?.path).toBe(devicesPath);
+
+      fs.writeFileSync(devicesPath, JSON.stringify([ROUTER]));
+      expect(detectExistingConfig(path.dirname(devicesPath)).inventoryProblem).toBeUndefined();
+    });
+
+    it("backupCorruptInventory moves the file aside without overwriting earlier backups", () => {
+      const devicesPath = inventoryPath();
+      const now = new Date("2026-12-01T14:15:00.123Z");
+
+      fs.writeFileSync(devicesPath, "first broken");
+      const first = backupCorruptInventory(devicesPath, now);
+      expect(first).toBe(`${devicesPath}.corrupt-20261201T141500Z`);
+      expect(fs.existsSync(devicesPath)).toBe(false);
+      expect(fs.readFileSync(first, "utf8")).toBe("first broken");
+
+      fs.writeFileSync(devicesPath, "second broken");
+      const second = backupCorruptInventory(devicesPath, now);
+      expect(second).toBe(`${devicesPath}.corrupt-20261201T141500Z-2`);
+      expect(fs.readFileSync(first, "utf8")).toBe("first broken");
+      expect(fs.readFileSync(second, "utf8")).toBe("second broken");
+    });
   });
 });

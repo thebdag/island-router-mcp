@@ -40,6 +40,7 @@ import {
 } from "./steps/grafana.js";
 import { redactSecrets, runRouterStep } from "./steps/router.js";
 import {
+  backupCorruptInventory,
   detectExistingConfig,
   ensureConfigRoot,
   readComposeEnvValue,
@@ -313,7 +314,49 @@ export async function runInstaller(
     }
 
     // REQ-NFR-002: Detect existing configuration and offer idempotent re-run modes
-    const existing = detectExistingConfig(configRoot);
+    let existing = detectExistingConfig(configRoot);
+
+    // An unusable devices.json must never be read as "no routers" and overwritten.
+    if (existing.inventoryProblem) {
+      const brokenPath = existing.devicesPath;
+      prompts.warn(existing.inventoryProblem.message);
+      const choice = unwrapPrompt(
+        prompts,
+        await prompts.select<"backup" | "stop">({
+          message: `${brokenPath} can't be used as it is. What should setup do?`,
+          options: [
+            {
+              value: "backup",
+              label: "Move it aside and continue",
+              hint: "Renamed to devices.json.corrupt-<time>; nothing is deleted",
+            },
+            {
+              value: "stop",
+              label: "Stop so I can fix it",
+              hint: "Nothing is changed",
+            },
+          ],
+          initialValue: "backup",
+        }),
+      );
+      if (choice === "stop") {
+        prompts.print(
+          renderStatusLine(
+            "warn",
+            `Setup stopped. Nothing was changed. Fix ${brokenPath} (see devices.example.json) and run setup again.`,
+            caps,
+          ),
+        );
+        return { exitCode: 1 };
+      }
+      const backupPath = backupCorruptInventory(brokenPath);
+      recordChange(`Moved the unusable devices.json to ${backupPath}`);
+      prompts.success(`Moved ${brokenPath} to ${backupPath}`);
+      prompts.info(
+        "Routers listed in the old file are not carried over. Copy them back from the backup once it is fixed.",
+      );
+      existing = detectExistingConfig(configRoot);
+    }
     let mode: ReRunMode | "first_run" = "first_run";
 
     while (existing.exists) {

@@ -533,3 +533,77 @@ describe("decision 6: default syslog level", () => {
     expect(h.confirms.some((c) => c.message.includes("5 = "))).toBe(true);
   });
 });
+
+describe("an unusable devices.json is moved aside or left alone, never overwritten", () => {
+  const router: RouterAdapter = {
+    testConnection: vi.fn().mockResolvedValue(VERSION),
+    configureSyslog: vi.fn(),
+  };
+  const BROKEN = '[{"id": "edge-old", "host": "192.168.2.9", "username": "admin", "authMethod": "password"},';
+
+  function deps(h: Harness, store: SecretStore): Partial<InstallerDeps> {
+    return {
+      prompts: h.adapter,
+      router,
+      axiHooks: { installHooks: vi.fn(() => ({ claude: true, codex: true, opencode: true, errors: [] })) },
+      homeDir: tempHome,
+      caps: CAPS,
+      secrets: store,
+      serverEntrypoint: "/opt/island-router-mcp/build/server.js",
+    };
+  }
+
+  function seedBroken(): { configRoot: string; devicesPath: string } {
+    const configRoot = path.join(tempHome, ".island-router");
+    fs.mkdirSync(configRoot, { recursive: true, mode: 0o700 });
+    const devicesPath = path.join(configRoot, "devices.json");
+    fs.writeFileSync(devicesPath, BROKEN);
+    return { configRoot, devicesPath };
+  }
+
+  it("Stop leaves the file untouched and exits without changing anything", async () => {
+    const { configRoot, devicesPath } = seedBroken();
+    const { store } = memoryStore();
+    const h = scripted(["stop"]);
+
+    const res = await runInstaller({ argv: [], isTty: true, configRoot, deps: deps(h, store) });
+
+    expect(res.exitCode).toBe(1);
+    expect(fs.readFileSync(devicesPath, "utf8")).toBe(BROKEN);
+    expect(fs.readdirSync(configRoot)).toEqual(["devices.json"]);
+    const log = h.logs.join("\n");
+    expect(log).toContain(`Invalid device inventory '${devicesPath}'`);
+    expect(log).toContain("Setup stopped. Nothing was changed.");
+    expect(h.selects[0]?.values).toEqual(["backup", "stop"]);
+  });
+
+  it("Move aside keeps the old bytes in a backup and saves a fresh devices.json", async () => {
+    const { configRoot, devicesPath } = seedBroken();
+    const { store } = memoryStore();
+    const h = scripted([
+      "backup",
+      "admin",
+      "192.168.2.1",
+      "22",
+      "admin",
+      "password",
+      "First!1",
+      "Primary",
+      [],
+      false,
+      false,
+    ]);
+
+    const res = await runInstaller({ argv: [], isTty: true, configRoot, deps: deps(h, store) });
+
+    expect(res.exitCode).toBe(0);
+    expect(h.selects[0]?.initialValue).toBe("backup");
+    const backups = fs.readdirSync(configRoot).filter((f) => f.startsWith("devices.json.corrupt-"));
+    expect(backups).toHaveLength(1);
+    expect(fs.readFileSync(path.join(configRoot, backups[0]!), "utf8")).toBe(BROKEN);
+
+    const saved = JSON.parse(fs.readFileSync(devicesPath, "utf8")) as Array<{ id: string }>;
+    expect(saved.map((d) => d.id)).toEqual(["admin"]);
+    expect(h.logs.join("\n")).toContain(`Moved ${devicesPath} to ${path.join(configRoot, backups[0]!)}`);
+  });
+});
