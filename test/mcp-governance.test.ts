@@ -45,6 +45,17 @@ const TMP_AUDIT = path.join(process.cwd(), ".tmp-island-audit.jsonl");
 
 let auditLines: string[];
 
+/** Mode bits and text of the audit file, read through one fd (no path-based check-then-use). */
+function readAuditFile(): { mode: number; text: string } {
+  const fd = fs.openSync(TMP_AUDIT, "r");
+  try {
+    const text = fs.readFileSync(fd, "utf8");
+    return { mode: fs.fstatSync(fd).mode & 0o777, text };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function auditRecords(): AuditRecord[] {
   return auditLines.map((line) => JSON.parse(line) as AuditRecord);
 }
@@ -349,11 +360,12 @@ describe("audit log", () => {
     await auditWriteAttempt({ surface: "mcp", action: "set_led" }, async () => "ok");
     await auditWriteAttempt({ surface: "axi", action: "set_ntp" }, async () => "ok");
 
-    const lines = fs.readFileSync(TMP_AUDIT, "utf8").trim().split("\n");
+    const audit = readAuditFile();
+    const lines = audit.text.trim().split("\n");
     expect(lines.map((l) => (JSON.parse(l) as AuditRecord).action)).toEqual(["set_led", "set_ntp"]);
     expect(stderr).not.toHaveBeenCalled();
     if (process.platform !== "win32") {
-      expect(fs.statSync(TMP_AUDIT).mode & 0o777).toBe(0o600);
+      expect(audit.mode).toBe(0o600);
     }
   });
 
@@ -368,14 +380,9 @@ describe("audit log", () => {
       const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
       await auditWriteAttempt({ surface: "mcp", action: "set_led" }, async () => "ok");
 
-      // Stat and read through one fd so both checks see the same file.
-      const fd = fs.openSync(TMP_AUDIT, "r");
-      try {
-        expect(fs.fstatSync(fd).mode & 0o777).toBe(0o600);
-        expect(fs.readFileSync(fd, "utf8")).toContain('"action":"set_led"');
-      } finally {
-        fs.closeSync(fd);
-      }
+      const audit = readAuditFile();
+      expect(audit.mode).toBe(0o600);
+      expect(audit.text).toContain('"action":"set_led"');
       const output = stderr.mock.calls.map((c) => String(c[0])).join("");
       expect(output).toContain("permissions tightened to 0600");
       expect(output).not.toContain("[island-audit] {");
