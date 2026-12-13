@@ -113,8 +113,13 @@ npm start                               # MCP server on stdio
 | `ISLAND_DEVICE_ID` | Fallback device id | `island-default` |
 | `ROUTER_KNOWN_HOSTS` | Custom SSH `known_hosts` path for host-key verification | `~/.ssh/known_hosts` |
 | `ISLAND_SSH_INSECURE_HOST_KEY` | Set `true` to skip SSH host-key verification (isolated lab only) | `false` |
+| `ISLAND_READ_ONLY` | Set `true` (or `1`) to refuse every configure action on MCP, `island-axi`, and the ADK agents before any SSH connection | off |
+| `ISLAND_AUDIT_LOG` | File (inside your working or home directory) that receives one JSON line per write attempt; unset writes `[island-audit] {...}` lines to stderr | stderr |
+| `ISLAND_SSH_POOL` | Set `off` to stop the MCP server from reusing idle SSH sessions (30 s idle timeout). `island-axi` never pools | on (MCP server) |
 
 `ROUTER_IP` wins over `ROUTER_HOST`. Set a password or a key.
+
+`devices.json` is checked when loaded: each entry needs a unique `id`, `host`, `username`, and `authMethod` (`password` or `key`); `port` defaults to `22`. A file with broken JSON or a bad entry is an error that names the file and the problem; only a missing file falls back to the `ROUTER_*` variables. The MCP server re-reads `devices.json` when it changes, so edits apply without a restart.
 
 ## MCP
 
@@ -155,10 +160,15 @@ claude mcp add-json --scope user island-router-mcp \
 
 Syslog `level` is a number 0–7. Config runs from the global prompt (`end` leaves interface context only) and is saved with `write memory`.
 
+Tool errors come back with `isError: true` and a JSON body (`error`, plus `help` or the action schema). To run the server for monitoring only, add `"ISLAND_READ_ONLY": "true"` to its `env`; `island_configure` then refuses every call and says so in its description.
+
 ## Safety
 
 - **SSH host-key verification:** Verified against `~/.ssh/known_hosts`, `ROUTER_KNOWN_HOSTS`, or per-device `hostKeyFingerprint` by default (explicit opt-in `ISLAND_SSH_INSECURE_HOST_KEY=true` for isolated lab setups).
 - **Allowlisted reads & validated writes:** Reads run allowlisted `show` commands (`src/allowedCommands.ts`); writes validate MAC, IP, hostname, and control characters before SSH and require explicit confirmation (`--confirm`, `confirmation_phrase: "apply_change"`, or ADK HITL).
+- **No partial saves:** Each config command's reply is checked for router errors (`% Unknown command`, `Invalid input`, `Error:` …). On an error the action stops and `write memory` is skipped, so startup-config is never overwritten with a failed or half-applied change. A failed `create_vlan` also leaves interface context with `end`.
+- **Read-only mode and audit trail:** `ISLAND_READ_ONLY=true` blocks all writes. Every write attempt (allowed, failed, or refused) is logged as one JSON line with secrets redacted, to stderr or `ISLAND_AUDIT_LOG`.
+- **One change at a time per router:** Calls to the same router are queued, so two writes can never interleave or race on `write memory`.
 - **Local-first isolation:** The router password lives in the OS keychain (or a `0600` `~/.island-router/.env` when no keychain exists) and is never written to `devices.json`, MCP client configs, or stdout/stderr; optional Grafana credentials live in `observability/.env`, local Loki/Grafana ports bind to loopback (`127.0.0.1`), and the package ships with zero third-party telemetry.
 
 See [`SECURITY.md`](SECURITY.md) for the full threat model and private vulnerability reporting process.
@@ -187,6 +197,9 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model and private vulnerabi
 | `exec` returns nothing | The CLI is stateful. Use an interactive shell. |
 | `Unknown device_id` | Match `devices.json`, or set `ISLAND_DEVICE_ID`. |
 | Syslog level rejected | Send `0`–`7`, not `info`. |
+| `Invalid device inventory '…devices.json'` / `CONFIG_ERROR` | Fix the listed entries (see `devices.example.json`) or delete the file to use `ROUTER_*` variables. |
+| `Router rejected '…'` / `ROUTER_REJECTED` | The router refused a command. Nothing was saved; check the values and retry. |
+| `Read-only mode is on` / `READ_ONLY` | `ISLAND_READ_ONLY` is set for this server or shell. Unset it to allow writes. |
 
 ## Roadmap
 

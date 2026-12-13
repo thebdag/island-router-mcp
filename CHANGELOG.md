@@ -8,6 +8,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+### Security
+- Writes no longer persist failed or partial changes. Every config command's reply is checked for Island CLI errors (`% …`, `Error:`, `Invalid …`, `Unknown/Ambiguous/Incomplete command`, `failed`); on an error the action stops before `write memory` and returns an error naming the command and the router's reply, instead of `applied: true`. A failed `write memory` is reported as not saved. `create_vlan` sends `end` after a failure so the session never stays in interface context.
+- `ISLAND_READ_ONLY=true` (or `1`) refuses every configure action on MCP, `island-axi`, and the ADK agents before any SSH connection. The MCP startup banner and the `island_configure` description say so; `island-axi` returns `READ_ONLY`.
+- Write audit log: one JSON line per write attempt (`timestamp`, `surface`, `device_id`, `action`, redacted `params`, `status` ok/error/denied, `duration_ms`, `error`), to stderr as `[island-audit] {...}` or appended to `ISLAND_AUDIT_LOG` (file mode `0600`, confined to the working or home directory). Secret-looking keys, URL credentials, and token query parameters are redacted.
+
+### Fixed
+- MCP tool errors now set `isError: true` (bad params, unknown device, router errors, inventory errors, read-only refusals), with the same JSON body as before.
+- A `devices.json` with broken JSON or invalid entries is now an error that names the file and each problem (validated with Zod: unique non-empty `id`, `host`, `username`, `authMethod` `password`|`key`, `port` 1–65535 defaulting to 22). Before, it silently fell back to the default router at `192.168.2.1`. Only a missing file uses the `ROUTER_*` env fallback. Note: entries without `authMethod` are now rejected; add `"authMethod": "password"`.
+- SSH reads return as soon as the router prompt appears instead of waiting out a fixed silence timer, so commands finish much faster. A dropped SSH session now fails at once with a clear error instead of hanging until a timeout, and an SSH channel error can no longer crash the process.
+- ANSI/VT100 escape codes, backspaces, and carriage-return overwrites are stripped from router output before echo and prompt lines are removed. Output lines that merely end in `#` are no longer dropped as prompts.
+
+### Changed
+- Calls to the same router (host:port) run one at a time, so concurrent writes cannot interleave.
+- The MCP server reuses an idle SSH session for up to 30 seconds (only after a successful call and a prompt check at the global prompt); `ISLAND_SSH_POOL=off` turns this off. Sessions close on SIGINT/SIGTERM or when the MCP host closes stdio. `island-axi` still opens one connection per command.
+- The MCP server re-reads `devices.json` when it changes, so inventory edits apply without a restart.
+- `island-axi` loads `devices.json` only when a command needs it and reports problems as `CONFIG_ERROR`; router rejections are `ROUTER_REJECTED`.
+- MCP tool registration moved from `src/server.ts` to `src/mcpServer.ts` (`createIslandMcpServer`); `src/server.ts` is the stdio entrypoint.
+
 ---
 
 ## [0.8.0] — 2026-12-11

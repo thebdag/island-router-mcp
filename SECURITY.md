@@ -48,7 +48,10 @@ Please include:
   - **`island-axi`**: `--confirm` flag on `configure` commands
   - **MCP (`island_configure`)**: `confirmation_phrase: "apply_change"`
   - **Google ADK agents**: `requireConfirmation: true` (Human-in-the-Loop interrupt gate) plus pre-flight snapshot guardrails before firmware updates
-- Mutations execute from Island Router's global prompt (never Cisco `configure terminal`) and persist via `write memory`.
+- Mutations execute from Island Router's global prompt (never Cisco `configure terminal`) and persist via `write memory` only after every config command's reply is checked for router errors; a rejected command stops the action before anything is saved.
+- `ISLAND_READ_ONLY=true` refuses every write on every surface before any SSH connection.
+- Every write attempt (ok, error, or denied) is recorded as one redacted JSON line on stderr or in `ISLAND_AUDIT_LOG`; audit records never go to stdout.
+- Calls to the same router are serialized, so concurrent writes cannot interleave.
 
 ### 4. Local-First Credential & Service Isolation
 - The guided installer stores the router SSH password in the OS keychain (macOS Keychain, Windows Credential Manager, or Linux Secret Service). It falls back to `~/.island-router/.env` with `0600` permissions (in a `0700` directory) only when no keychain is available or `ISLAND_KEYCHAIN=off`. Plain-text `ROUTER_PASS` values from older installs are moved into the keychain on the next installer run.
