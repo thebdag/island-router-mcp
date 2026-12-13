@@ -8,6 +8,7 @@ import { InventoryError, loadDevices, resolveDevice } from "../devices.js";
 import { PathAccessError } from "../safePath.js";
 import { withSession as coreWithSession } from "../core/session.js";
 import { CliCommandError, VlanPartialFailureError } from "../core/cliErrors.js";
+import { RouterBusyError } from "../core/routerLock.js";
 import { assertKnownFlags, flagString, parseFlags, type ParsedArgs } from "./args.js";
 
 export interface CliContext {
@@ -99,6 +100,12 @@ export async function callCore<T>(fn: () => Promise<T>): Promise<T> {
   } catch (err) {
     if (err instanceof AxiError) throw err;
     const message = err instanceof Error ? err.message : String(err);
+    if (err instanceof RouterBusyError) {
+      throw new AxiError(message, "ROUTER_BUSY", [
+        "Another Island Router program (MCP server, island-axi, agent, or setup) is using this router",
+        "Retry when it finishes; nothing was sent to the router",
+      ]);
+    }
     if (err instanceof CliCommandError || err instanceof VlanPartialFailureError) {
       throw new AxiError(message, "ROUTER_REJECTED", [
         "Nothing was saved with write memory; check the values and retry",

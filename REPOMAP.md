@@ -42,6 +42,7 @@ island-router-mcp/
 │   │   ├── audit.ts          # Write-attempt JSONL audit log (redacted)
 │   │   ├── readOnly.ts       # ISLAND_READ_ONLY guard
 │   │   ├── session.ts        # withSession: per-router mutex + optional idle pool
+│   │   ├── routerLock.ts     # Cross-process per-router lock file (ROUTER_BUSY after 60 s)
 │   │   ├── validate.ts / syslog.ts / index.ts
 │   ├── server.ts             # MCP stdio entrypoint
 │   ├── mcpServer.ts          # Thin MCP adapter (4 meta-tools)
@@ -67,6 +68,7 @@ island-router-mcp/
 │
 ├── scripts/                  # Zero-dependency CI/release helpers (invariants, pack smoke test, coverage, changelog)
 ├── test/                     # vitest (no live router required)
+│   └── live/                 # opt-in read-only real-router suite (`npm run test:live`)
 ├── devices.example.json
 ├── devices.json              # gitignored
 ├── package.json              # bins: island-router-mcp, island-mcp-server, island-axi
