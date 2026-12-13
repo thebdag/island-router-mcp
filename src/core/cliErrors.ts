@@ -6,10 +6,13 @@
 /**
  * Line patterns the Island CLI (and Cisco-style shells) use for errors:
  * `% Unknown command`, `% Incomplete command`, `% Invalid input detected`,
- * `Error: …`, `Ambiguous command`, `… failed`.
+ * `Error: …`, `Ambiguous command`, `… failed`, and the live Island reply
+ * `"<word>" is unknown.  Try "?"`.
  */
 const CLI_ERROR_PATTERNS: readonly RegExp[] = [
   /^%/,
+  /\bis unknown\b/i,
+  /\btry "\?"/i,
   /^error\b/i,
   /\berror:/i,
   /^invalid\b/i,

@@ -43,9 +43,10 @@ export interface DeviceConfig {
 
 /**
  * A bare CLI prompt on its own line (matched against ANSI-stripped text):
- * `Router#`, `Router>`, `island-1(vlan10)#`.
+ * `Router#`, `Router>`, `island-1(vlan10)#`. The hostname is optional: a live
+ * Island Router (fw 4.x, admin login) prompts with a bare `>`.
  */
-const PROMPT_LINE_RE = /^[\w.-]+(?:\([^)\r\n]*\))?[#>$]$/;
+const PROMPT_LINE_RE = /^[\w.-]*(?:\([^)\r\n]*\))?[#>$]$/;
 
 /** Prompts longer than this are treated as output, not a prompt. */
 const MAX_PROMPT_LENGTH = 64;
