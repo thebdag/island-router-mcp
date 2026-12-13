@@ -40,7 +40,7 @@ Shared core (`src/core/`):
 
 - `query.ts` / `configure.ts` — all router actions (`dispatchQuery`, `dispatchConfigure`)
 - `actionCatalog.ts` — MCP discovery (list/describe/param pick + error schemas)
-- `session.ts` (per-router mutex, MCP session pool) / `validate.ts` / `syslog.ts`
+- `session.ts` (per-router mutex, MCP session pool) / `routerLock.ts` (cross-process lock file) / `validate.ts` / `syslog.ts`
 - `cliErrors.ts` (stop before `write memory` on router errors) / `audit.ts` / `readOnly.ts`
 - Plus `src/devices.ts`, `islandSsh.ts`, `parsers/*`, `allowedCommands.ts`
 
@@ -82,6 +82,7 @@ npm run typecheck          # tsc across src/ and test/
 npm run build              # required before running bins
 npm test                   # vitest unit tests
 npm run test:coverage      # vitest with v8 coverage report
+# ISLAND_LIVE_TEST=1 npm run test:live   # opt-in, read-only, needs a reachable router (humans only)
 npm run verify:invariants  # repo/skill/CLI invariant checks
 npm run verify:pack        # isolated npm pack + binary smoke test
 npm start                  # MCP server (stdio)
@@ -89,7 +90,7 @@ node build/cli/island-axi.js          # AXI home (devices + help)
 node build/cli/island-axi.js --help
 ```
 
-Secrets: router password in the OS keychain (`src/credentialStore.ts`, service `island-router-mcp`, account `router:<device id>`), else `ROUTER_PASS` / `ROUTER_KEY`. Tests run with `ISLAND_KEYCHAIN=off` and inject an in-memory store; never touch the real keychain in tests. Never commit secrets.
+Secrets: router password in the OS keychain (`src/credentialStore.ts`, service `island-router-mcp`, account `router:<device id>`), else `ROUTER_PASS` / `ROUTER_KEY`. Tests run with `ISLAND_KEYCHAIN=off` and inject an in-memory store; never touch the real keychain in tests. The only exception is the opt-in live suite (`test/live/`, `npm run test:live`), which a person runs against their own router with their saved password; it is never part of `npm test` or CI and is read-only. Never commit secrets.
 
 ## Definition of done (agent PRs)
 

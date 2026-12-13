@@ -116,6 +116,7 @@ npm start                               # MCP server on stdio
 | `ISLAND_READ_ONLY` | Set `true` (or `1`) to refuse every configure action on MCP, `island-axi`, the ADK agents, and the setup wizard's syslog push before any SSH connection | off |
 | `ISLAND_AUDIT_LOG` | File (inside your working or home directory) that receives one JSON line per write attempt; unset writes `[island-audit] {...}` lines to stderr | stderr |
 | `ISLAND_SSH_POOL` | Set `off` to stop the MCP server from reusing idle SSH sessions (30 s idle timeout). `island-axi` never pools | on (MCP server) |
+| `ISLAND_LOCK_DIR` | Folder for the per-router lock files that make the MCP server, `island-axi`, agents and setup take turns on a router (must be under the working or home directory) | `~/.island-router/locks` |
 
 `ROUTER_IP` wins over `ROUTER_HOST`. Set a password or a key.
 
@@ -200,6 +201,18 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model and private vulnerabi
 | `Invalid device inventory '…devices.json'` / `CONFIG_ERROR` | Fix the listed entries (see `devices.example.json`) or delete the file to use `ROUTER_*` variables. |
 | `Router rejected '…'` / `ROUTER_REJECTED` | The router refused a command. Nothing was saved; check the values and retry. |
 | `Read-only mode is on` / `READ_ONLY` | `ISLAND_READ_ONLY` is set for this server or shell. Unset it to allow writes. |
+| `Router … is busy` / `ROUTER_BUSY` | Another Island program (MCP server, `island-axi`, agent, or setup) is using that router. Calls wait up to 60 s, then give up; nothing was sent. Retry when it finishes. If none is running, delete the lock file named in the message. |
+
+### Testing against a real router
+
+`npm test` never contacts a router. To check this build against yours, run the opt-in live suite on a computer that can reach it:
+
+```bash
+ISLAND_LIVE_TEST=1 npm run test:live                            # first device in devices.json
+ISLAND_LIVE_TEST=1 ISLAND_LIVE_DEVICE=island-main npm run test:live
+```
+
+It is read-only: it forces `ISLAND_READ_ONLY` on and sends only `show` commands. It checks login and prompt detection, output cleaning, long output, error detection, the read queries, session reuse, and that two programs take turns on the router. It uses your saved password (OS keychain or `ROUTER_PASS`) and never prints router output.
 
 ## Roadmap
 
