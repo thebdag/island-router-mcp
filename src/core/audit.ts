@@ -227,6 +227,11 @@ export function writeAuditRecord(record: AuditRecord): void {
 const deniedErrors = new WeakSet<object>();
 const activeAttempt = new AsyncLocalStorage<AuditAttempt>();
 
+/** The configure action being audited right now (e.g. `update`), or undefined outside a write. */
+export function currentAuditAction(): string | undefined {
+  return activeAttempt.getStore()?.action;
+}
+
 /** Mark an error as a policy denial (read-only mode, missing confirmation). */
 export function markDenied<E extends Error>(err: E): E {
   deniedErrors.add(err);

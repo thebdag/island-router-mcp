@@ -28,6 +28,7 @@ import {
   pickActionParams,
   QUERY_ACTIONS,
   ReadOnlyModeError,
+  RouterBusyError,
   type ConfigureParams,
   type QueryParams,
 } from "./core/index.js";
@@ -74,6 +75,13 @@ export function asErrorPayload(action: string, err: unknown): McpToolResult {
       error: err.message,
       read_only: true,
       help: "Writes are disabled on this server. Reads via island_query still work.",
+    });
+  }
+  if (err instanceof RouterBusyError) {
+    return errorText({
+      error: err.message,
+      router_busy: true,
+      help: "Another Island Router program is using this router. Retry when it finishes.",
     });
   }
   if (err instanceof InventoryError) {
