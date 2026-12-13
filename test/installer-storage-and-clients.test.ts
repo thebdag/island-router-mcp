@@ -471,7 +471,7 @@ describe("installer storage, confinement, and AI client patching", () => {
       fs.writeFileSync(devicesPath, "first broken");
       const first = backupCorruptInventory(devicesPath, now);
       expect(first).toBe(`${devicesPath}.corrupt-20261201T141500Z`);
-      expect(fs.existsSync(devicesPath)).toBe(false);
+      expect(fs.readdirSync(path.dirname(devicesPath))).not.toContain(path.basename(devicesPath));
       expect(fs.readFileSync(first, "utf8")).toBe("first broken");
 
       fs.writeFileSync(devicesPath, "second broken");

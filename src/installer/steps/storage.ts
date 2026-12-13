@@ -236,6 +236,8 @@ export function readExistingDevices(devicesPath: string): DeviceConfig[] {
   return parseDeviceInventory(raw, devicesPath);
 }
 
+const MAX_BACKUP_ATTEMPTS = 100;
+
 function backupTimestamp(now: Date): string {
   return now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
 }
@@ -247,12 +249,20 @@ function backupTimestamp(now: Date): string {
 export function backupCorruptInventory(devicesPath: string, now: Date = new Date()): string {
   const safePath = resolveLocalPath(devicesPath, "devices.json path");
   const base = `${safePath}.corrupt-${backupTimestamp(now)}`;
-  let target = base;
-  for (let n = 2; fs.existsSync(target); n += 1) {
-    target = `${base}-${n}`;
+  for (let attempt = 1; attempt <= MAX_BACKUP_ATTEMPTS; attempt += 1) {
+    const target = attempt === 1 ? base : `${base}-${attempt}`;
+    try {
+      // COPYFILE_EXCL fails if the name is taken, so an earlier backup is never replaced
+      // (no check-then-rename race).
+      fs.copyFileSync(safePath, target, fs.constants.COPYFILE_EXCL);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw err;
+    }
+    fs.unlinkSync(safePath);
+    return target;
   }
-  fs.renameSync(safePath, target);
-  return target;
+  throw new Error(`Could not pick a free backup name for ${safePath} (tried ${MAX_BACKUP_ATTEMPTS})`);
 }
 
 /** Detect pre-existing installer configuration under `configRoot` (REQ-NFR-002). */

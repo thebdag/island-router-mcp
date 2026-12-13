@@ -686,27 +686,34 @@ export function stripAnsi(text: string): string {
 export function cleanTerminalOutput(raw: string): string {
   let text = stripAnsi(raw);
 
-  // Apply backspaces: each \b erases the preceding character on the same line.
-  if (text.includes("\b")) {
-    let previous: string;
-    do {
-      previous = text;
-      text = text.replace(/[^\n\b]\x08/g, "");
-    } while (text !== previous);
-    text = text.replace(/\x08/g, "");
-  }
+  // Apply backspaces: each one erases the preceding character on the same line.
+  if (text.includes("\b")) text = applyBackspaces(text);
 
-  text = text.replace(/\r+\n/g, "\n");
+  // CRLF → LF, and a bare CR returns to the line start (later text overwrites).
   if (text.includes("\r")) {
     text = text
       .split("\n")
       .map((line) => {
-        const idx = line.lastIndexOf("\r");
-        return idx === -1 ? line : line.slice(idx + 1);
+        let end = line.length;
+        while (end > 0 && line[end - 1] === "\r") end -= 1;
+        const visible = line.slice(0, end);
+        return visible.slice(visible.lastIndexOf("\r") + 1);
       })
       .join("\n");
   }
   return text;
+}
+
+function applyBackspaces(text: string): string {
+  const out: string[] = [];
+  for (const ch of text) {
+    if (ch !== "\b") {
+      out.push(ch);
+    } else if (out.length > 0 && out[out.length - 1] !== "\n") {
+      out.pop();
+    }
+  }
+  return out.join("");
 }
 
 /** True when `line` (already cleaned) is a bare CLI prompt such as `Router#` or `Router(vlan10)#`. */
@@ -727,7 +734,11 @@ export function matchTrailingPrompt(raw: string): string | null {
 
 /** True when the prompt shows a sub-context, e.g. `Router(vlan10)#` (interface context). */
 export function isSubContextPrompt(prompt: string): boolean {
-  return /\([^)]*\)[#>$]\s*$/.test(prompt.trim());
+  const p = prompt.trim();
+  const close = p.length - 2;
+  if (close < 1 || !"#>$".includes(p[close + 1]!) || p[close] !== ")") return false;
+  const open = p.lastIndexOf("(", close);
+  return open !== -1 && !p.slice(open + 1, close).includes(")");
 }
 
 function containsPager(text: string): boolean {
@@ -999,6 +1010,12 @@ export interface CommandOptions {
   timeoutMs?: number;
   /** Quiet window after a prompt match before resolving. */
   settleMs?: number;
+  /**
+   * Only a prompt ends the read: silence never counts as "done". Use for
+   * long-running writes (firmware update) that can pause mid-output; the read
+   * then rejects at the hard timeout if the prompt never returns.
+   */
+  requirePrompt?: boolean;
 }
 
 /**
@@ -1011,6 +1028,7 @@ export interface CommandOptions {
  * @param session  Active shell session
  * @param cmd      CLI command string (no trailing newline)
  * @param waitMs   Silence fallback in ms, used only when no prompt is recognized
+ *                 (ignored with `options.requirePrompt`)
  * @param maxPages Maximum pager pages to auto-advance (safety limit)
  * @param options  Hard timeout and settle window overrides
  */
@@ -1030,9 +1048,9 @@ export async function runCommand(
 
   const { output } = await readUntilPrompt(session, {
     label: cmd,
-    idleMs: waitMs,
+    idleMs: options.requirePrompt ? 0 : waitMs,
     maxPages,
-    timeoutMs: options.timeoutMs,
+    timeoutMs: options.timeoutMs ?? defaultHardTimeout(waitMs),
     settleMs: options.settleMs,
     send: `${cmd}\n`,
   });

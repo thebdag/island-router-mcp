@@ -178,7 +178,7 @@ All write tools must:
 5. Return verification output (e.g., `show ip dhcp-reservations` after adding a reservation; `show version` after `update`).
 6. Check every config command's output with `assertCliSuccess` (use the `ConfigStep` helper in `configure.ts`) so a router error stops the action **before** `write memory`. Never return `applied/configured/removed/deleted: true` after an error.
 7. Multi-step interface changes must leave interface context (`end`) in a `finally` block on failure.
-8. `dispatchConfigure` enforces `ISLAND_READ_ONLY` and writes the audit record; adapters pass `{ surface }` and may wrap with `auditWriteAttempt` to audit pre-dispatch failures (nested attempts log once).
+8. `dispatchConfigure` enforces `ISLAND_READ_ONLY` and writes the audit record; adapters pass `{ surface }` and may wrap with `auditWriteAttempt` to audit pre-dispatch failures (nested attempts log once). Any write that calls a `config*` function directly (the installer's syslog push) must do the same: `auditWriteAttempt` + `assertWritesAllowed`.
 
 ### Error Handling
 
@@ -210,7 +210,7 @@ All write tools must:
 2. **Always send `terminal length 0`** after connecting to disable the pager.
 3. **Always use `withSession()`** wrapper in tool handlers for cleanup guarantees.
 4. **Pager handling**: `runCommand()` auto-dismisses `--More--` prompts. If you add new pager strings, update `PAGER_PROMPTS` in `islandSsh.ts`.
-5. **Prompt detection**: Reads end as soon as the output's last line matches `PROMPT_LINE_RE` (`Router#`, `Router(vlan10)#`, after ANSI stripping), then a short settle window. The `waitMs` argument is only a silence fallback for unrecognized prompts; every read also has a hard timeout and rejects at once if the channel closes or errors.
+5. **Prompt detection**: Reads end as soon as the output's last line matches `PROMPT_LINE_RE` (`Router#`, `Router(vlan10)#`, after ANSI stripping), then a short settle window. The `waitMs` argument is only a silence fallback for unrecognized prompts; long-running writes that can pause mid-output (firmware `update`) pass `requirePrompt: true` so silence never counts as done. Every read also has a hard timeout and rejects at once if the channel closes or errors.
 6. **Rate-limiting**: The router enforces strict SSH rate-limiting after failed authentication attempts. If connections start failing with auth errors, wait 60+ seconds before retrying.
 7. **Password quoting**: Router passwords may contain special characters (`!`, `@`, `^`, `&`). In `.env` files, wrap them in single quotes.
 8. **Serialization**: `withSession()` holds a per-router (host:port) mutex. Never call `withSession()` for the same router from inside another `withSession()` callback (it would deadlock).

@@ -3,13 +3,16 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { configureAuditSink, type AuditRecord } from "../src/core/audit.js";
+import { ReadOnlyModeError } from "../src/core/readOnly.js";
 import type { SecretStore } from "../src/credentialStore.js";
 import { runInstaller } from "../src/installer/index.js";
-import type {
-  ExecAdapter,
-  InstallerDeps,
-  PromptAdapter,
-  RouterAdapter,
+import {
+  createDefaultRouterAdapter,
+  type ExecAdapter,
+  type InstallerDeps,
+  type PromptAdapter,
+  type RouterAdapter,
 } from "../src/installer/prompts.js";
 import { GRAFANA_PASSWORD_PENDING_KEY, runGrafanaStep } from "../src/installer/steps/grafana.js";
 import { extractHostKeyFingerprint, runRouterStep } from "../src/installer/steps/router.js";
@@ -605,5 +608,64 @@ describe("an unusable devices.json is moved aside or left alone, never overwritt
     const saved = JSON.parse(fs.readFileSync(devicesPath, "utf8")) as Array<{ id: string }>;
     expect(saved.map((d) => d.id)).toEqual(["admin"]);
     expect(h.logs.join("\n")).toContain(`Moved ${devicesPath} to ${path.join(configRoot, backups[0]!)}`);
+  });
+});
+
+describe("the installer's router syslog push obeys read-only mode and is audited", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    configureAuditSink(() => {});
+  });
+
+  it("skips the push (no confirm, no SSH) when ISLAND_READ_ONLY is on", async () => {
+    vi.stubEnv("ISLAND_READ_ONLY", "true");
+    const configRoot = path.join(tempHome, ".island-router");
+    // opt-in, existing receiver, no ETL, no topics, no advanced, receiver IP, Grafana URL
+    const h = scripted([true, "existing", false, "", false, "192.168.2.50", ""]);
+    const configureSyslog = vi.fn();
+    const res = await runGrafanaStep(
+      {
+        prompts: h.adapter,
+        exec: { exec: vi.fn() },
+        fetch: vi.fn(),
+        router: { testConnection: vi.fn(), configureSyslog },
+        platform: "linux",
+        detectLanIpv4: () => "192.168.2.50",
+        serverEntrypoint: "/opt/island-router-mcp/build/server.js",
+      } as unknown as InstallerDeps,
+      {
+        configRoot,
+        envPath: path.join(configRoot, ".env"),
+        routerVerified: true,
+        device: { id: "edge", host: "192.0.2.1", port: 22, username: "admin", authMethod: "password" },
+      },
+    );
+    expect(configureSyslog).not.toHaveBeenCalled();
+    expect(h.confirms.some((c) => c.message.startsWith("Push syslog config"))).toBe(false);
+    expect(res.syslogConfigured).toBe(false);
+    expect(h.logs.join("\n")).toContain("ISLAND_READ_ONLY is on, so the router syslog push was skipped");
+  });
+
+  it("the default router adapter refuses the write before SSH and writes a denied audit record", async () => {
+    vi.stubEnv("ISLAND_READ_ONLY", "1");
+    const records: AuditRecord[] = [];
+    configureAuditSink((line) => records.push(JSON.parse(line) as AuditRecord));
+    const adapter = createDefaultRouterAdapter();
+    await expect(
+      adapter.configureSyslog(
+        { id: "edge", host: "192.0.2.1", port: 22, username: "admin", authMethod: "password" },
+        { serverIp: "192.168.2.50", port: 514, level: 5, protocol: "udp" },
+        "hunter2",
+      ),
+    ).rejects.toBeInstanceOf(ReadOnlyModeError);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      surface: "installer",
+      device_id: "edge",
+      action: "set_syslog",
+      status: "denied",
+      params: { server_ip: "192.168.2.50", port: 514, level: 5, protocol: "udp" },
+    });
+    expect(JSON.stringify(records)).not.toContain("hunter2");
   });
 });

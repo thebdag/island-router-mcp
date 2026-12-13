@@ -113,7 +113,7 @@ npm start                               # MCP server on stdio
 | `ISLAND_DEVICE_ID` | Fallback device id | `island-default` |
 | `ROUTER_KNOWN_HOSTS` | Custom SSH `known_hosts` path for host-key verification | `~/.ssh/known_hosts` |
 | `ISLAND_SSH_INSECURE_HOST_KEY` | Set `true` to skip SSH host-key verification (isolated lab only) | `false` |
-| `ISLAND_READ_ONLY` | Set `true` (or `1`) to refuse every configure action on MCP, `island-axi`, and the ADK agents before any SSH connection | off |
+| `ISLAND_READ_ONLY` | Set `true` (or `1`) to refuse every configure action on MCP, `island-axi`, the ADK agents, and the setup wizard's syslog push before any SSH connection | off |
 | `ISLAND_AUDIT_LOG` | File (inside your working or home directory) that receives one JSON line per write attempt; unset writes `[island-audit] {...}` lines to stderr | stderr |
 | `ISLAND_SSH_POOL` | Set `off` to stop the MCP server from reusing idle SSH sessions (30 s idle timeout). `island-axi` never pools | on (MCP server) |
 

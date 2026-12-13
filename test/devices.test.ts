@@ -229,7 +229,7 @@ describe("inventory reload on change", () => {
       const readsAfterFirst = readSpy.mock.calls.length;
       expect(readsAfterFirst).toBeGreaterThan(0);
       load();
-      expect(readSpy.mock.calls.length).toBe(readsAfterFirst);
+      expect(readSpy.mock.calls).toHaveLength(readsAfterFirst);
 
       writeInventory([VALID_DEVICE, { ...VALID_DEVICE, id: "lab-2", host: "192.0.2.2" }]);
       const later = new Date(Date.now() + 5_000);

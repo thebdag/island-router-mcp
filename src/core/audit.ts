@@ -14,7 +14,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import { resolveLocalPath } from "../safePath.js";
 
-export type AuditSurface = "mcp" | "axi" | "agent" | "core";
+export type AuditSurface = "mcp" | "axi" | "agent" | "installer" | "core";
 export type AuditStatus = "ok" | "error" | "denied";
 
 export interface AuditRecord {
@@ -44,22 +44,58 @@ const MAX_STRING_LENGTH = 256;
 const MAX_ERROR_LENGTH = 1_000;
 const MAX_DEPTH = 4;
 
-const SECRET_KEY_RE =
-  /pass(?:word|phrase|wd)?|secret|token|api[-_]?key|private[-_]?key|credential|auth(?!o)|cookie|session[-_]?id/i;
+// Names are compared after lower-casing and dropping everything but letters and
+// digits, so `api_key`, `API-Key` and `apiKey` all read as `apikey`.
+const SECRET_NAME_FRAGMENTS = [
+  "pass", // password, passwd, passphrase
+  "secret", // client_secret
+  "token", // access_token
+  "apikey",
+  "privatekey",
+  "credential",
+  "cookie",
+  "sessionid",
+  "signature",
+  "authorization",
+];
+const SECRET_EXACT_NAMES = new Set(["key", "sig", "auth"]);
+// `auth` as a word part (authKey, x-auth, oauth) but not `author`/`authority`.
+const AUTH_PART_RE = /auth(?!o)/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/g;
 const URL_USERINFO_RE = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi;
-const SECRET_QUERY_RE =
-  /([?&](?:pass(?:word)?|secret|token|api[-_]?key|key|auth|sig|signature|access[-_]?token)=)[^&#\s]*/gi;
+// One query/fragment parameter: separator, raw name, raw value.
+const QUERY_PARAM_RE = /([?&;#])([^=&;#\s]+)=([^&;#\s]*)/g;
+
+/** True when a parameter or field name looks like it holds a secret. */
+export function isSecretName(name: string): boolean {
+  const normalized = name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (SECRET_EXACT_NAMES.has(normalized) || AUTH_PART_RE.test(normalized)) return true;
+  return SECRET_NAME_FRAGMENTS.some((fragment) => normalized.includes(fragment));
+}
+
+function decodeName(raw: string): string {
+  try {
+    return decodeURIComponent(raw.replaceAll("+", " "));
+  } catch {
+    return raw;
+  }
+}
+
+/** Redact URL credentials and secret query parameters (names may be %-encoded). */
+function redactUrlSecrets(text: string): string {
+  return text
+    .replace(URL_USERINFO_RE, `$1${REDACTED}@`)
+    .replace(QUERY_PARAM_RE, (match, sep: string, name: string) =>
+      isSecretName(decodeName(name)) ? `${sep}${name}=${REDACTED}` : match,
+    );
+}
 
 // ─── Redaction ───────────────────────────────────────────────────────────────
 
 /** Redact credentials embedded in a string value and bound its length. */
 export function redactString(value: string): string {
-  let out = value
-    .replace(URL_USERINFO_RE, `$1${REDACTED}@`)
-    .replace(SECRET_QUERY_RE, `$1${REDACTED}`)
-    .replace(CONTROL_CHARS_RE, " ");
+  let out = redactUrlSecrets(value).replace(CONTROL_CHARS_RE, " ");
   if (out.length > MAX_STRING_LENGTH) {
     out = `${out.slice(0, MAX_STRING_LENGTH)}…`;
   }
@@ -75,14 +111,15 @@ function redactValue(value: unknown, depth: number): unknown {
   if (typeof value === "object") {
     return redactObject(value as Record<string, unknown>, depth + 1);
   }
-  return String(value);
+  if (typeof value === "bigint") return value.toString();
+  return `[${typeof value}]`;
 }
 
 function redactObject(obj: Record<string, unknown>, depth: number): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(obj)) {
     if (val === undefined) continue;
-    out[key] = SECRET_KEY_RE.test(key) ? REDACTED : redactValue(val, depth);
+    out[key] = isSecretName(key) ? REDACTED : redactValue(val, depth);
   }
   return out;
 }
@@ -138,14 +175,41 @@ function defaultSink(line: string): void {
 
   if (filePath) {
     try {
-      fs.appendFileSync(filePath, `${line}\n`, { encoding: "utf8", mode: 0o600 });
+      appendPrivate(filePath, `${line}\n`);
       return;
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code ?? "write failed";
-      warnOnce(`cannot append to ISLAND_AUDIT_LOG (${code}); writing audit records to stderr`);
+      const reason =
+        err instanceof AuditFileError ? err.message : ((err as NodeJS.ErrnoException).code ?? "write failed");
+      warnOnce(`cannot append to ISLAND_AUDIT_LOG (${reason}); writing audit records to stderr`);
     }
   }
   process.stderr.write(`${AUDIT_PREFIX} ${line}\n`);
+}
+
+class AuditFileError extends Error {}
+
+/**
+ * Append to the audit file, keeping it owner-only. `mode` only applies when the
+ * file is created, so an existing file that others can read is tightened to 0600
+ * first; if that fails (e.g. another user owns it) nothing is written.
+ */
+function appendPrivate(filePath: string, text: string): void {
+  const fd = fs.openSync(filePath, "a", 0o600);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new AuditFileError("not a regular file");
+    if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) {
+      try {
+        fs.fchmodSync(fd, 0o600);
+      } catch {
+        throw new AuditFileError("readable by other users and cannot be restricted to 0600");
+      }
+      warnOnce("ISLAND_AUDIT_LOG was readable by other users; permissions tightened to 0600");
+    }
+    fs.writeSync(fd, text);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /** Emit one audit record as a single JSON line. Never throws. */
@@ -175,10 +239,7 @@ function isDenied(err: unknown): boolean {
 
 function errorMessage(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
-  const redacted = message
-    .replace(URL_USERINFO_RE, `$1${REDACTED}@`)
-    .replace(SECRET_QUERY_RE, `$1${REDACTED}`)
-    .replace(CONTROL_CHARS_RE, " ");
+  const redacted = redactUrlSecrets(message).replace(CONTROL_CHARS_RE, " ");
   return redacted.length > MAX_ERROR_LENGTH ? `${redacted.slice(0, MAX_ERROR_LENGTH)}…` : redacted;
 }
 

@@ -73,8 +73,9 @@ function readInventory(filePath: string): string {
 
 // ─── Schema ──────────────────────────────────────────────────────────────────
 
+// `\s` already covers \t \n \v \f \r, so the control ranges skip \x09-\x0d.
 // eslint-disable-next-line no-control-regex
-const NO_SPACE_OR_CONTROL = /^[^\s\x00-\x1f\x7f]+$/;
+const NO_SPACE_OR_CONTROL = /^[^\s\x00-\x08\x0e-\x1f\x7f]+$/;
 
 export const DeviceConfigSchema = z.object({
   id: z.string().trim().min(1, "must be a non-empty string"),
@@ -154,7 +155,12 @@ export class InventoryError extends Error {
 function formatIssuePath(issuePath: readonly PropertyKey[]): string {
   let out = "";
   for (const part of issuePath) {
-    out += typeof part === "number" ? `[${part}]` : `${out ? "." : ""}${String(part)}`;
+    if (typeof part === "number") {
+      out += `[${part}]`;
+    } else {
+      const separator = out ? "." : "";
+      out += `${separator}${String(part)}`;
+    }
   }
   return out || "(root)";
 }

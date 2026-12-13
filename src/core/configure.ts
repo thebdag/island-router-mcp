@@ -15,7 +15,7 @@ import { parseSyslogConfig } from "../parsers/logs.js";
 import { parseVersion } from "../parsers/system.js";
 import { parseVlans } from "../parsers/vlans.js";
 import { auditWriteAttempt, type AuditSurface } from "./audit.js";
-import { assertCliSuccess, VlanPartialFailureError } from "./cliErrors.js";
+import { assertCliSuccess, findCliError, VlanPartialFailureError } from "./cliErrors.js";
 import { assertWritesAllowed } from "./readOnly.js";
 
 export { VlanPartialFailureError };
@@ -254,8 +254,12 @@ export async function configUpdate(dev: DeviceConfig, url?: string) {
   const cmd = firmwareUpdateCommand(url);
   const result = await withSession(dev, async (s) => {
     const step = new ConfigStep(s, false);
-    // Downloads can take a while; keep reading until the prompt returns.
-    const updateOut = await step.run(cmd, 8000, 120, { timeoutMs: UPDATE_TIMEOUT_MS });
+    // Downloads can pause for long stretches: only the returning prompt means
+    // done (never silence), up to UPDATE_TIMEOUT_MS.
+    const updateOut = await step.run(cmd, 8000, 120, {
+      timeoutMs: UPDATE_TIMEOUT_MS,
+      requirePrompt: true,
+    });
     const versionOut = await runCommand(s, "show version", 2000);
     const historyOut = await runCommand(s, "show version history", 3000);
     return { updateOut, versionOut, historyOut };
@@ -410,6 +414,16 @@ export interface CreateVlanOptions {
   dhcpLease?: number;
 }
 
+/** Send `end` after a failed interface step. True only if the router accepted it. */
+async function tryLeaveInterface(s: ShellSession): Promise<boolean> {
+  try {
+    const out = await runCommand(s, "end", 2000);
+    return findCliError(out) === null;
+  } catch {
+    return false;
+  }
+}
+
 export async function configCreateVlan(
   dev: DeviceConfig,
   opts: CreateVlanOptions,
@@ -457,12 +471,7 @@ export async function configCreateVlan(
     } finally {
       // Never leave the session in interface context after a failure.
       if (inInterface && s.closed !== true) {
-        try {
-          await runCommand(s, "end", 2000);
-          inInterface = false;
-        } catch {
-          // handled below
-        }
+        inInterface = !(await tryLeaveInterface(s));
       }
       if (inInterface) s.broken = true;
     }

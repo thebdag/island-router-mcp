@@ -275,6 +275,29 @@ describe("audit log", () => {
     expect(String(redacted.long).length).toBeLessThan(300);
   });
 
+  it("redacts every secret-looking query parameter, including %-encoded names", () => {
+    const urls = [
+      "https://fw.example/fw.bin?passwd=hunter2",
+      "https://fw.example/fw.bin?v=1&client_secret=hunter2",
+      "https://fw.example/fw.bin?Pass%77ord=hunter2",
+      "https://fw.example/fw.bin?X-Amz-Signature=hunter2&X-Amz-Credential=hunter2",
+      "https://fw.example/fw.bin?sig=hunter2#passphrase=hunter2",
+      "https://fw.example/fw.bin?oauth_token=hunter2;session_id=hunter2",
+    ];
+    for (const url of urls) {
+      expect(String(redactParams({ url }).url), url).not.toContain("hunter2");
+    }
+    // Ordinary parameters are kept.
+    expect(redactParams({ url: "https://fw.example/fw.bin?version=4.2&author=me" }).url).toBe(
+      "https://fw.example/fw.bin?version=4.2&author=me",
+    );
+    expect(redactParams({ client_secret: "x", passphrase: "y", Authorization: "z" })).toEqual({
+      client_secret: "[REDACTED]",
+      passphrase: "[REDACTED]",
+      Authorization: "[REDACTED]",
+    });
+  });
+
   it("redacts credentials that appear in error messages", async () => {
     await expect(
       auditWriteAttempt({ surface: "core", action: "update", params: {} }, async () => {
@@ -282,6 +305,13 @@ describe("audit log", () => {
       }),
     ).rejects.toThrow();
     expect(auditLines[0]).not.toContain("p4ss");
+
+    await expect(
+      auditWriteAttempt({ surface: "core", action: "update", params: {} }, async () => {
+        throw new Error("404 for https://host/fw.bin?passwd=hunter2");
+      }),
+    ).rejects.toThrow();
+    expect(auditLines[1]).not.toContain("hunter2");
   });
 
   it("records nested attempts once (outermost wins) and marks denials", async () => {
@@ -324,6 +354,39 @@ describe("audit log", () => {
     expect(stderr).not.toHaveBeenCalled();
     if (process.platform !== "win32") {
       expect(fs.statSync(TMP_AUDIT).mode & 0o777).toBe(0o600);
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "tightens an existing ISLAND_AUDIT_LOG that other users can read to 0600",
+    async () => {
+      fs.writeFileSync(TMP_AUDIT, "", { mode: 0o644 });
+      fs.chmodSync(TMP_AUDIT, 0o644);
+      configureAuditSink(undefined);
+      vi.stubEnv("ISLAND_AUDIT_LOG", TMP_AUDIT);
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      await auditWriteAttempt({ surface: "mcp", action: "set_led" }, async () => "ok");
+
+      expect(fs.statSync(TMP_AUDIT).mode & 0o777).toBe(0o600);
+      expect(fs.readFileSync(TMP_AUDIT, "utf8")).toContain('"action":"set_led"');
+      const output = stderr.mock.calls.map((c) => String(c[0])).join("");
+      expect(output).toContain("permissions tightened to 0600");
+      expect(output).not.toContain("[island-audit] {");
+    },
+  );
+
+  it("falls back to stderr when ISLAND_AUDIT_LOG is not a regular file", async () => {
+    fs.mkdirSync(TMP_AUDIT);
+    try {
+      configureAuditSink(undefined);
+      vi.stubEnv("ISLAND_AUDIT_LOG", TMP_AUDIT);
+      const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+      await auditWriteAttempt({ surface: "mcp", action: "set_led" }, async () => "ok");
+      const output = stderr.mock.calls.map((c) => String(c[0])).join("");
+      expect(output).toContain("cannot append to ISLAND_AUDIT_LOG");
+      expect(output).toContain("[island-audit] {");
+    } finally {
+      fs.rmSync(TMP_AUDIT, { recursive: true, force: true });
     }
   });
 

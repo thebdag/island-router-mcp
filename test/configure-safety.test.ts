@@ -140,6 +140,12 @@ describe("write actions stop before write memory on CLI errors", () => {
     );
   });
 
+  it("update waits for the prompt (never a silent pause) with a long hard timeout", async () => {
+    await dispatchConfigure(DEV, { action: "update" });
+    const updateCall = mockRunCommand.mock.calls.find((call) => call[1] === "update");
+    expect(updateCall?.[4]).toMatchObject({ requirePrompt: true, timeoutMs: 30 * 60_000 });
+  });
+
   it("update / clear_update throw on router errors (no write memory involved)", async () => {
     failures.set("update", "Error: download failed");
     await expect(dispatchConfigure(DEV, { action: "update" })).rejects.toBeInstanceOf(CliCommandError);
@@ -191,6 +197,17 @@ describe("create_vlan partial failure", () => {
     expect(err.message).toContain("Could not confirm the session left interface context");
     expect(session.broken).toBe(true);
     expect(sentCommands()).not.toContain("write memory");
+  });
+
+  it("treats a cleanup end that the router rejects as not having left interface context", async () => {
+    failures.set("parent en2", "% Unknown command");
+    failures.set("end", "% Incomplete command");
+    const err = (await dispatchConfigure(DEV, VLAN).catch((e: unknown) => e)) as VlanPartialFailureError;
+    expect(err).toBeInstanceOf(VlanPartialFailureError);
+    expect(err.leftInterfaceContext).toBe(false);
+    expect(err.message).toContain("Could not confirm the session left interface context");
+    expect(session.broken).toBe(true);
+    expect(sentCommands()).toEqual(["interface vlan20", "parent en2", "end"]);
   });
 
   it("does not try to send end on a session that already closed", async () => {

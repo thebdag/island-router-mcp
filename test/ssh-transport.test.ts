@@ -99,6 +99,26 @@ describe("prompt-driven reading", () => {
     expect(session.broken).toBe(true);
   });
 
+  it("requirePrompt ignores long pauses and waits for the prompt (firmware update)", async () => {
+    const { session, channel } = createSession(() => []);
+    channel.write.mockImplementation((data: string) => {
+      setTimeout(() => channel.emit("data", Buffer.from(`${data}Downloading... 40%\r\n`)), 5);
+      // A pause far longer than waitMs, then the rest of the output and the prompt.
+      setTimeout(() => channel.emit("data", Buffer.from("Installed 4.2.0\r\nRouter#")), 250);
+      return true;
+    });
+    const out = await runCommand(session, "update", 50, 30, { timeoutMs: 5_000, requirePrompt: true });
+    expect(out).toContain("Installed 4.2.0");
+  });
+
+  it("requirePrompt fails at the hard timeout instead of reporting a silent pause as done", async () => {
+    const { session } = createSession((w) => [`${w}Downloading... 40%\r\n`]);
+    await expect(
+      runCommand(session, "update", 20, 30, { timeoutMs: 150, requirePrompt: true }),
+    ).rejects.toBeInstanceOf(SshCommandTimeoutError);
+    expect(session.broken).toBe(true);
+  });
+
   it("rejects on the hard timeout when no prompt ever arrives", async () => {
     const { session } = createSession(() => []);
     await expect(
@@ -171,6 +191,9 @@ describe("ANSI and echo stripping", () => {
 
   it("applies backspaces and carriage-return overwrites", () => {
     expect(cleanTerminalOutput("abc\b\bd\r\nxx\ryy\r\n")).toBe("ad\nyy\n");
+    // Backspaces never cross a newline; extra ones are dropped. CR runs before LF collapse.
+    expect(cleanTerminalOutput("a\n\b\bb")).toBe("a\nb");
+    expect(cleanTerminalOutput("ok\r\r\r\nnext")).toBe("ok\nnext");
   });
 
   it("strips ANSI before matching the echo and prompt lines", () => {
@@ -201,7 +224,12 @@ describe("ANSI and echo stripping", () => {
     expect(isPromptLine("island-1(vlan10)#")).toBe(true);
     expect(isPromptLine("description Room #")).toBe(false);
     expect(isSubContextPrompt("island-1(vlan10)#")).toBe(true);
+    expect(isSubContextPrompt("  island-1(config-if)> ")).toBe(true);
     expect(isSubContextPrompt("Router#")).toBe(false);
+    expect(isSubContextPrompt("Router()x#")).toBe(false);
+    expect(isSubContextPrompt("Router)#")).toBe(false);
+    expect(isSubContextPrompt("(a)b)#")).toBe(false);
+    expect(isSubContextPrompt("#")).toBe(false);
   });
 });
 

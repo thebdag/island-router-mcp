@@ -22,6 +22,13 @@ const CLI_ERROR_PATTERNS: readonly RegExp[] = [
 
 const MAX_OUTPUT_IN_ERROR = 500;
 
+/** Drop trailing periods and whitespace (so messages don't end in "..") without a backtracking regex. */
+function trimTrailingDots(text: string): string {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === "." || text[end - 1]!.trim() === "")) end -= 1;
+  return text.slice(0, end);
+}
+
 /** Return the first line of `output` that looks like a CLI error, or null. */
 export function findCliError(output: string): string | null {
   for (const rawLine of output.split(/\r?\n/)) {
@@ -50,7 +57,7 @@ export class CliCommandError extends Error {
 
   constructor(command: string, routerOutput: string, errorLine: string, context: CliErrorContext = {}) {
     const applied = context.applied ?? [];
-    const parts = [`Router rejected '${command}': ${errorLine.replace(/[.\s]+$/, "")}.`];
+    const parts = [`Router rejected '${command}': ${trimTrailingDots(errorLine)}.`];
     if (command === "write memory") {
       parts.push(
         "The change is in running-config but startup-config was NOT saved; it will be lost on reboot unless saved.",

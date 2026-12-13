@@ -49,8 +49,8 @@ Please include:
   - **MCP (`island_configure`)**: `confirmation_phrase: "apply_change"`
   - **Google ADK agents**: `requireConfirmation: true` (Human-in-the-Loop interrupt gate) plus pre-flight snapshot guardrails before firmware updates
 - Mutations execute from Island Router's global prompt (never Cisco `configure terminal`) and persist via `write memory` only after every config command's reply is checked for router errors; a rejected command stops the action before anything is saved.
-- `ISLAND_READ_ONLY=true` refuses every write on every surface before any SSH connection.
-- Every write attempt (ok, error, or denied) is recorded as one redacted JSON line on stderr or in `ISLAND_AUDIT_LOG`; audit records never go to stdout.
+- `ISLAND_READ_ONLY=true` refuses every write on every surface (MCP, `island-axi`, ADK agents, and the guided installer's syslog push) before any SSH connection.
+- Every write attempt (ok, error, or denied) is recorded as one redacted JSON line on stderr or in `ISLAND_AUDIT_LOG`; audit records never go to stdout. The audit file is kept owner-only (`0600`); if it can't be, records go to stderr instead.
 - Calls to the same router are serialized, so concurrent writes cannot interleave.
 
 ### 4. Local-First Credential & Service Isolation
