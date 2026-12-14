@@ -5,14 +5,15 @@
  * and the Google ADK Fleet Auditor workflow (`src/agents/fleetAuditorAgent.ts`).
  */
 
-import { runCommands, type DeviceConfig } from "../islandSsh.js";
+import type { DeviceConfig } from "../islandSsh.js";
 import { parseInterfaceSummary, type InterfaceSummary } from "../parsers/interfaces.js";
 import { parseSyslogConfig, type SyslogConfig } from "../parsers/logs.js";
 import { parseNtpConfig, parseNtpStatus, type NtpConfig, type NtpStatus } from "../parsers/ntp.js";
 import { parseVersion, type VersionInfo } from "../parsers/system.js";
 import { parseVpnPeers, type VpnPeer, type VpnSummary } from "../parsers/vpn.js";
 import type { QueryParams } from "./query.js";
-import { withSession } from "./session.js";
+import { runReads } from "./reads.js";
+import { withReadSession } from "./session.js";
 
 /** Ephemeral running-config lines that change naturally and must not trigger drift. */
 const EPHEMERAL_CONFIG_PATTERNS: readonly RegExp[] = [
@@ -398,7 +399,7 @@ export function extractVpnPeers(vpnField: VpnSummary | VpnPeer[] | undefined): V
 
 /**
  * Collect a device audit snapshot.
- * - When `queryFn` is omitted, batches all CLI commands into a SINGLE SSH session (`withSession`).
+ * - When `queryFn` is omitted, batches all CLI commands into a SINGLE SSH session (`withReadSession`).
  * - When `queryFn` is provided (e.g. unit tests), delegates to `queryFn`.
  */
 export async function collectDeviceAuditSnapshot(
@@ -406,8 +407,8 @@ export async function collectDeviceAuditSnapshot(
   queryFn?: (dev: DeviceConfig, params: QueryParams) => Promise<unknown>,
 ): Promise<DeviceAuditSnapshot> {
   if (!queryFn) {
-    const raw = await withSession(dev, (session) =>
-      runCommands(session, [
+    const raw = await withReadSession(dev, (session) =>
+      runReads(session, [
         { cmd: "show interface summary", waitMs: 2000 },
         { cmd: "show version", waitMs: 2000 },
         { cmd: "show syslog", waitMs: 2000 },

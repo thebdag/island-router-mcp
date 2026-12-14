@@ -2,9 +2,11 @@
 /**
  * CLI runner for Island Router ADK workflows (`@google/adk`).
  *
- * Usage:
- *   node build/agents/cli.js fleet-audit [--demo-healthy | --demo-drift | --live] [--baseline-file <path>]
- *   node build/agents/cli.js firmware-preflight [--demo | --live] [--device <id>]
+ * Usage (npm: the `island-agent` command; checkout: `npm run agent -- <args>`):
+ *   island-agent fleet-audit [--demo-healthy | --demo-drift | --live] [--baseline-file <path>]
+ *   island-agent firmware-preflight [--demo | --live] [--device <id>]
+ *
+ * Needs the optional peer dependency `@google/adk`; `launcher.ts` explains how to install it.
  */
 
 import fs from "node:fs";
@@ -34,7 +36,8 @@ import {
 const USAGE_TEXT = `island-adk — Google ADK Workflow Runner for Island Router
 
 USAGE
-  node build/agents/cli.js <subcommand> [flags]
+  island-agent <subcommand> [flags]
+  (from a source checkout: npm run agent -- <subcommand> [flags])
 
 SUBCOMMANDS
   fleet-audit          Audit fleet compliance, golden baseline drift, and remediation steps
@@ -495,13 +498,14 @@ async function runFirmwarePreflightSubcommand(
   return payload;
 }
 
-async function main(): Promise<void> {
+/** Run the agent CLI with `argv` (arguments after the command name). */
+export async function runAgentCli(argv: string[]): Promise<void> {
   // Keep stdout clean of ADK's experimental class notices.
   setLogLevel(LogLevel.ERROR);
 
   let parsed: ParsedCliArgs;
   try {
-    parsed = parseCliArgs(process.argv.slice(2));
+    parsed = parseCliArgs(argv);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     process.stderr.write(`Error: ${msg}\n\n${USAGE_TEXT}`);
@@ -537,5 +541,5 @@ const isEntrypoint =
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isEntrypoint) {
-  await main();
+  await runAgentCli(process.argv.slice(2));
 }

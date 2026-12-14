@@ -98,6 +98,22 @@ export const DeviceConfigSchema = z.object({
   privateKeyPath: z.string().min(1, "must be a non-empty path").optional(),
   hostKeyFingerprint: z.string().min(1, "must be a non-empty fingerprint").optional(),
   description: z.string().optional(),
+  readOnlyLogin: z
+    .object(
+      {
+        username: z
+          .string()
+          .min(1, "must be a non-empty string")
+          .regex(NO_SPACE_OR_CONTROL, "must not contain spaces or control characters")
+          .default("user"),
+        authMethod: z
+          .enum(["password", "key"], { error: 'must be "password" or "key"' })
+          .default("password"),
+        privateKeyPath: z.string().min(1, "must be a non-empty path").optional(),
+      },
+      { error: 'must be an object like { "username": "user", "authMethod": "password" }' },
+    )
+    .optional(),
 });
 
 interface DuplicateId {
@@ -209,7 +225,7 @@ export function parseDeviceInventory(raw: string, filePath: string): DeviceConfi
 
 /** The single env-based device used when no inventory file exists. */
 export function defaultDeviceFromEnv(env: NodeJS.ProcessEnv = process.env): DeviceConfig {
-  return {
+  const device: DeviceConfig = {
     id: env["ISLAND_DEVICE_ID"] ?? "island-default",
     host: env["ROUTER_IP"] ?? env["ROUTER_HOST"] ?? "192.168.2.1", // NOSONAR
     port: Number.parseInt(env["ROUTER_PORT"] ?? "22", 10),
@@ -217,6 +233,11 @@ export function defaultDeviceFromEnv(env: NodeJS.ProcessEnv = process.env): Devi
     authMethod: "password" as const,
     description: "Default Island Router (from env)",
   };
+  // ROUTER_READ_USER / ROUTER_READ_PASS turn on the read-only login for reads.
+  if (env["ROUTER_READ_USER"] || env["ROUTER_READ_PASS"]) {
+    device.readOnlyLogin = { username: env["ROUTER_READ_USER"] || "user", authMethod: "password" };
+  }
+  return device;
 }
 
 function errorCode(err: unknown): string | undefined {

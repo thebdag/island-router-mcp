@@ -62,6 +62,7 @@ commands[21]:
 - List schemas stay minimal; request more with `--fields a,b,c`.
 - Config commands run at the global prompt — no `configure terminal` on Island CLI.
 - Syslog levels are numeric **0–7** (not string names).
+- Read commands fail with `ROUTER_REJECTED` when the router refuses them (for example the read-only login, if the device has `readOnlyLogin`, may not run a command); they no longer return empty data.
 - `configure` error codes: `ROUTER_REJECTED` (router refused a command; nothing saved with `write memory`), `READ_ONLY` (`ISLAND_READ_ONLY` is set), `CONFIG_ERROR` (invalid `devices.json`), `ROUTER_BUSY` (another Island program held the router for 60 s; nothing was sent, retry later).
 - **VLANs & Segmentation:** Island Router isolates distinct LAN/VLAN subnets automatically. Use `island-axi vlans` to inspect VLANs, and `island-axi configure create-vlan` / `delete-vlan` with `--confirm`.
 - **IoT & Subscriber Discovery:** `island-axi subscribers [--category iot|media|infrastructure|compute|unknown]` correlates ARP, DHCP leases, reservations, and Island SSDP/mDNS history fingerprinting.

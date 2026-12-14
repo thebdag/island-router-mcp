@@ -5,6 +5,7 @@ const withSessionMock = vi.fn();
 
 vi.mock("../src/core/session.js", () => ({
   withSession: (...args: unknown[]) => withSessionMock(...args),
+  withReadSession: (...args: unknown[]) => withSessionMock(...args),
 }));
 
 import { isCommandAllowed, normalizeShowCommand } from "../src/allowedCommands.js";

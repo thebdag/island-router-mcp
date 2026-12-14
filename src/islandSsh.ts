@@ -37,6 +37,22 @@ export interface DeviceConfig {
   hostKeyFingerprint?: string;
   /** Description for display — never sent to the router */
   description?: string;
+  /**
+   * Optional read-only router login (Island Router's `user` account). When set,
+   * every read connects with it, so the router itself refuses changes on those
+   * connections; only configure actions use the admin login above.
+   */
+  readOnlyLogin?: ReadOnlyLogin;
+  /** Internal: which saved credential this config connects with (set by `readLoginDevice`). */
+  loginRole?: "admin" | "read";
+}
+
+export interface ReadOnlyLogin {
+  /** Read-only account name (`user` on Island Router). */
+  username: string;
+  authMethod: "password" | "key";
+  /** Private key for this login (when authMethod is "key"); else `ROUTER_READ_KEY`. */
+  privateKeyPath?: string;
 }
 
 // ─── Prompt & pager constants ────────────────────────────────────────────────
@@ -81,6 +97,8 @@ export interface ShellSession {
   closed?: boolean;
   /** Set when a read failed mid-command (timeout, pager overflow); state unknown, never reuse. */
   broken?: boolean;
+  /** `read` when connected with the device's read-only login. */
+  loginRole?: "admin" | "read";
 }
 
 export interface CommandResult {
@@ -485,8 +503,9 @@ function readPrivateKey(keyPath: string): Buffer {
 // ─── Connection ──────────────────────────────────────────────────────────────
 
 /**
- * Pick the SSH password for a device, in order: explicit argument,
- * ROUTER_PASS env var (from the shell or a `.env`), then the OS keychain.
+ * Pick the SSH password for a device, in order: explicit argument, the env var
+ * (ROUTER_PASS, or ROUTER_READ_PASS for the read-only login), then the OS keychain.
+ * The read-only login never falls back to the admin password.
  */
 export async function resolveRouterPassword(
   device: DeviceConfig,
@@ -496,19 +515,22 @@ export async function resolveRouterPassword(
   if (password) {
     return password;
   }
-  const envPass = process.env["ROUTER_PASS"];
+  const role = device.loginRole ?? "admin";
+  const envName = role === "read" ? "ROUTER_READ_PASS" : "ROUTER_PASS";
+  const envPass = process.env[envName];
   if (envPass) {
     return envPass;
   }
-  const saved = await readRouterPassword(store, device.id);
+  const saved = await readRouterPassword(store, device.id, role);
   if (saved.password) {
     return saved.password;
   }
   const keychainNote = saved.error
     ? ` The OS keychain could not be read (${saved.error}); unlock it and try again.`
     : "";
+  const which = role === "read" ? `the read-only login ('${device.username}') of device` : "device";
   throw new Error(
-    `No saved password for device '${device.id}'.${keychainNote} Run \`npx island-router-mcp\` to save it, or set ROUTER_PASS.`,
+    `No saved password for ${which} '${device.id}'.${keychainNote} Run \`npx island-router-mcp\` to save it, or set ${envName}.`,
   );
 }
 
@@ -549,14 +571,15 @@ export async function openSession(
   };
 
   if (device.authMethod === "key") {
-    const envKey = process.env["ROUTER_KEY"];
+    const keyEnv = device.loginRole === "read" ? "ROUTER_READ_KEY" : "ROUTER_KEY";
+    const envKey = process.env[keyEnv];
     if (envKey) {
       connectConfig.privateKey = envKey;
     } else if (device.privateKeyPath) {
       connectConfig.privateKey = readPrivateKey(device.privateKeyPath);
     } else {
       throw new Error(
-        `authMethod is 'key' for device '${device.id}', but neither ROUTER_KEY env var nor privateKeyPath is set`,
+        `authMethod is 'key' for device '${device.id}', but neither ${keyEnv} env var nor privateKeyPath is set`,
       );
     }
   } else {
@@ -605,7 +628,13 @@ export async function openSession(
           return;
         }
 
-        const active: ShellSession = { conn, channel, closed: false, broken: false };
+        const active: ShellSession = {
+          conn,
+          channel,
+          closed: false,
+          broken: false,
+          loginRole: device.loginRole ?? "admin",
+        };
         session = active;
         // Permanent listeners: record the lifecycle, and make sure an `error` event
         // can never crash the process (EventEmitter throws on unhandled `error`).

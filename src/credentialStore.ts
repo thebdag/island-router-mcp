@@ -32,9 +32,12 @@ export interface PasswordReadResult {
   error?: string;
 }
 
-/** Keychain account name for one router's SSH password. */
-export function routerPasswordAccount(deviceId: string): string {
-  return `router:${deviceId}`;
+/** Which router login a saved password belongs to: the admin login or the read-only one. */
+export type RouterLoginRole = "admin" | "read";
+
+/** Keychain account name for one router login's SSH password. */
+export function routerPasswordAccount(deviceId: string, role: RouterLoginRole = "admin"): string {
+  return role === "read" ? `router:${deviceId}:read` : `router:${deviceId}`;
 }
 
 export function keychainLabel(platform: NodeJS.Platform): string {
@@ -108,11 +111,12 @@ export async function saveRouterPassword(
   store: SecretStore | undefined,
   deviceId: string,
   password: string,
+  role: RouterLoginRole = "admin",
 ): Promise<PasswordSaveResult> {
   if (!store) {
     return { location: "env", reason: `OS keychain turned off (${KEYCHAIN_TOGGLE_ENV}=off)` };
   }
-  const account = routerPasswordAccount(deviceId);
+  const account = routerPasswordAccount(deviceId, role);
   try {
     await store.set(account, password);
     const readBack = await store.get(account);
@@ -129,12 +133,13 @@ export async function saveRouterPassword(
 export async function readRouterPassword(
   store: SecretStore | undefined,
   deviceId: string,
+  role: RouterLoginRole = "admin",
 ): Promise<PasswordReadResult> {
   if (!store) {
     return {};
   }
   try {
-    const password = await store.get(routerPasswordAccount(deviceId));
+    const password = await store.get(routerPasswordAccount(deviceId, role));
     return password ? { password } : {};
   } catch (err) {
     return { error: describeError(err) };
@@ -145,12 +150,13 @@ export async function readRouterPassword(
 export async function deleteRouterPassword(
   store: SecretStore | undefined,
   deviceId: string,
+  role: RouterLoginRole = "admin",
 ): Promise<void> {
   if (!store) {
     return;
   }
   try {
-    await store.delete(routerPasswordAccount(deviceId));
+    await store.delete(routerPasswordAccount(deviceId, role));
   } catch {
     // Best effort: a missing or locked keychain leaves nothing to clean up here.
   }

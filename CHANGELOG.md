@@ -27,11 +27,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 - The MCP server re-reads `devices.json` when it changes, so inventory edits apply without a restart.
 - `island-axi` loads `devices.json` only when a command needs it and reports problems as `CONFIG_ERROR`; router rejections are `ROUTER_REJECTED`.
 - MCP tool registration moved from `src/server.ts` to `src/mcpServer.ts` (`createIslandMcpServer`); `src/server.ts` is the stdio entrypoint.
+- A read whose reply is a router error (`% …` on the first line) now fails with `Router refused '<command>': …` (`ROUTER_REJECTED` in `island-axi`, `router_refused: true` over MCP) instead of returning empty parsed data. When the read-only login is in use, the error says so and how to switch back to admin.
 - Docs: the README has a "What it cannot do" section (Island app-only users, groups, filters and schedules; settings with no configure action; raw commands; unsaved changes; the read-only `user` login; scheduling; first-time access; RFC 3164 syslog in the local Grafana stack). The shipped `island-axi` skill has a matching "Cannot do" list, and the CLI, fleet, firmware, traffic ETL and observability skills say which steps need the Island app or a direct SSH session.
 
 
 ### Added
-- `npm run test:live`: opt-in, read-only checks against a real router (`ISLAND_LIVE_TEST=1`). Never part of `npm test` or CI.
+- `npm run test:live`: opt-in, read-only checks against a real router (`ISLAND_LIVE_TEST=1`). Never part of `npm test` or CI. When the device has `readOnlyLogin`, it also lists the allowed `show` commands that login may not run (command names only).
+- Audit records say who: `actor` (`os_user`, `machine`, `pid`, MCP `client` name/version, optional `label` from `ISLAND_AUDIT_ACTOR`) and `router_user` (the router login used). Self-reported by the local machine, not an authenticated identity.
+- Optional read-only login for reads: `"readOnlyLogin": { "username": "user", "authMethod": "password" }` in `devices.json` makes every read (MCP `island_query`, `island-axi` reads, fleet audit, firmware snapshot) log in as Island's read-only `user` account; writes keep the `admin` login. Its password is a separate keychain entry (`router:<id>:read`) or `ROUTER_READ_PASS` (`ROUTER_READ_KEY` for keys) and never falls back to the admin password. Setup offers it after the admin login verifies, tests it, and removes it (and its keychain entry) when declined, on Fresh reset, or on rename. With no `devices.json`, `ROUTER_READ_USER` / `ROUTER_READ_PASS` turn it on. The MCP server pools one idle session per login, so a read-only session is never reused for a write.
+- `island-agent` command for the ADK workflows (`fleet-audit`, `firmware-preflight`). `@google/adk` stays an optional peer dependency; without it `island-agent` prints how to install it instead of crashing. `npm run agent` uses the same launcher.
+
 ---
 
 ## [0.8.0] — 2026-12-11

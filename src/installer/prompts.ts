@@ -346,6 +346,7 @@ export function createDefaultRouterAdapter(): RouterAdapter {
           {
             surface: "installer",
             deviceId: device.id,
+            routerUser: device.username,
             action: "set_syslog",
             params: {
               server_ip: opts.serverIp,

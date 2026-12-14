@@ -92,7 +92,7 @@ node build/cli/island-axi.js          # AXI home (devices + help)
 node build/cli/island-axi.js --help
 ```
 
-Secrets: router password in the OS keychain (`src/credentialStore.ts`, service `island-router-mcp`, account `router:<device id>`), else `ROUTER_PASS` / `ROUTER_KEY`. Tests run with `ISLAND_KEYCHAIN=off` and inject an in-memory store; never touch the real keychain in tests. The only exception is the opt-in live suite (`test/live/`, `npm run test:live`), which a person runs against their own router with their saved password; it is never part of `npm test` or CI and is read-only. Never commit secrets.
+Secrets: router password in the OS keychain (`src/credentialStore.ts`, service `island-router-mcp`, account `router:<device id>`; the optional read-only login uses `router:<device id>:read`), else `ROUTER_PASS` / `ROUTER_KEY` (`ROUTER_READ_PASS` / `ROUTER_READ_KEY` for the read-only login). Reads go through `withReadSession` + `runRead`/`runReads` (`src/core/reads.ts`); writes stay on `withSession` with the admin login. Tests run with `ISLAND_KEYCHAIN=off` and inject an in-memory store; never touch the real keychain in tests. The only exception is the opt-in live suite (`test/live/`, `npm run test:live`), which a person runs against their own router with their saved password; it is never part of `npm test` or CI and is read-only. Never commit secrets.
 
 ## Definition of done (agent PRs)
 

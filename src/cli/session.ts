@@ -8,6 +8,7 @@ import { InventoryError, loadDevices, resolveDevice } from "../devices.js";
 import { PathAccessError } from "../safePath.js";
 import { withSession as coreWithSession } from "../core/session.js";
 import { CliCommandError, VlanPartialFailureError } from "../core/cliErrors.js";
+import { RouterReadError } from "../core/reads.js";
 import { RouterBusyError } from "../core/routerLock.js";
 import { assertKnownFlags, flagString, parseFlags, type ParsedArgs } from "./args.js";
 
@@ -111,6 +112,15 @@ export async function callCore<T>(fn: () => Promise<T>): Promise<T> {
         "Nothing was saved with write memory; check the values and retry",
         "Run `island-axi config-diff` to see unsaved running-config changes",
       ]);
+    }
+    if (err instanceof RouterReadError) {
+      throw new AxiError(
+        message,
+        "ROUTER_REJECTED",
+        err.readOnlyLogin
+          ? ["This device reads with its read-only login", "Remove readOnlyLogin from devices.json to read as admin"]
+          : ["Check the command and retry"],
+      );
     }
     let code = "ERROR";
     if (/Invalid |required|not allowed/i.test(message)) {

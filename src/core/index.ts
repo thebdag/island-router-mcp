@@ -8,11 +8,14 @@ export {
   closeAllSessions,
   configureSessionPool,
   deviceLockKey,
+  readLoginDevice,
   sessionPoolEnabledFromEnv,
   withDeviceLock,
+  withReadSession,
   withSession,
   type SessionPoolOptions,
 } from "./session.js";
+export { assertReadSucceeded, findReadError, RouterReadError, runRead, runReads } from "./reads.js";
 export {
   configureRouterLock,
   lockFileName,
@@ -96,15 +99,18 @@ export {
   type ListActionsResult,
 } from "./actionCatalog.js";
 export {
+  annotateAuditAttempt,
   auditWriteAttempt,
   configureAuditSink,
   currentAuditAction,
+  describeActor,
   describeAuditDestination,
   markDenied,
   redactParams,
   redactString,
   resolveAuditLogPath,
   writeAuditRecord,
+  type AuditActor,
   type AuditAttempt,
   type AuditRecord,
   type AuditSink,

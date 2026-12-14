@@ -29,6 +29,7 @@ import {
   QUERY_ACTIONS,
   ReadOnlyModeError,
   RouterBusyError,
+  RouterReadError,
   type ConfigureParams,
   type QueryParams,
 } from "./core/index.js";
@@ -84,6 +85,16 @@ export function asErrorPayload(action: string, err: unknown): McpToolResult {
       help: "Another Island Router program is using this router. Retry when it finishes.",
     });
   }
+  if (err instanceof RouterReadError) {
+    return errorText({
+      error: err.message,
+      router_refused: true,
+      read_only_login: err.readOnlyLogin,
+      help: err.readOnlyLogin
+        ? "This device reads with its read-only login. Remove readOnlyLogin from devices.json to read as admin."
+        : "Check the command and retry.",
+    });
+  }
   if (err instanceof InventoryError) {
     return errorText({
       error: err.message,
@@ -100,6 +111,13 @@ const ParamsRecord = z
   .describe(
     "Action-specific fields. Call island_actions with action=<name> for the schema and example.",
   );
+
+/** The connected MCP client as it names itself (`name/version`), for the audit log. */
+function mcpClientName(server: McpServer): string | null {
+  const info = server.server.getClientVersion();
+  if (!info?.name) return null;
+  return info.version ? `${info.name}/${info.version}` : info.name;
+}
 
 export function createIslandMcpServer(options: IslandMcpServerOptions): McpServer {
   const { getDevices } = options;
@@ -204,7 +222,7 @@ export function createIslandMcpServer(options: IslandMcpServerOptions): McpServe
     async ({ device_id, action, confirmation_phrase, params }) => {
       try {
         const result = await auditWriteAttempt(
-          { surface: "mcp", deviceId: device_id, action, params },
+          { surface: "mcp", deviceId: device_id, action, params, client: mcpClientName(server) },
           async () => {
             assertWritesAllowed(action);
             if (confirmation_phrase !== CONFIRMATION_PHRASE) {

@@ -101,6 +101,8 @@ npm start                               # MCP server on stdio
 
 `"authMethod": "key"` uses `privateKeyPath`.
 
+**Read-only login (recommended).** Add `"readOnlyLogin": { "username": "user", "authMethod": "password" }` to a device and every read (`island_query`, `island-axi` reads, audits, firmware snapshots) logs in as Island's read-only `user` account instead of `admin`. A read then cannot change the router even if something goes wrong. Writes still use the `admin` login. Set the `user` password once as admin (`password user <new-password>`); setup asks for it and saves it in the OS keychain as its own entry. If the read-only login may not run a command, the read fails and says so; remove `readOnlyLogin` to read as admin again.
+
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `ISLAND_DEVICE_INVENTORY` | Path to `devices.json` | `./devices.json`, then `~/.island-router/devices.json` |
@@ -108,6 +110,9 @@ npm start                               # MCP server on stdio
 | `ROUTER_PASS` | Password override (beats the OS keychain) | — |
 | `ISLAND_KEYCHAIN` | Set to `off` to skip the OS keychain and keep the password in `.env` | on |
 | `ROUTER_KEY` | Fallback private key text | — |
+| `ROUTER_READ_PASS` | Password for the read-only login (beats its keychain entry; never falls back to the admin password). With no `devices.json`, setting it turns the read-only login on | — |
+| `ROUTER_READ_USER` | Read-only login username when there is no `devices.json` (turns the read-only login on) | `user` |
+| `ROUTER_READ_KEY` | Private key text for a read-only login with `"authMethod": "key"` | — |
 | `ROUTER_PORT` | Fallback SSH port | `22` |
 | `ROUTER_USER` | Fallback username | `admin` |
 | `ISLAND_DEVICE_ID` | Fallback device id | `island-default` |
@@ -115,6 +120,7 @@ npm start                               # MCP server on stdio
 | `ISLAND_SSH_INSECURE_HOST_KEY` | Set `true` to skip SSH host-key verification (isolated lab only) | `false` |
 | `ISLAND_READ_ONLY` | Set `true` (or `1`) to refuse every configure action on MCP, `island-axi`, the ADK agents, and the setup wizard's syslog push before any SSH connection | off |
 | `ISLAND_AUDIT_LOG` | File (inside your working or home directory) that receives one JSON line per write attempt; unset writes `[island-audit] {...}` lines to stderr | stderr |
+| `ISLAND_AUDIT_ACTOR` | Optional label recorded as `actor.label` in each audit line (for example your name or a ticket); trimmed, redacted, max 64 characters | — |
 | `ISLAND_SSH_POOL` | Set `off` to stop the MCP server from reusing idle SSH sessions (30 s idle timeout). `island-axi` never pools | on (MCP server) |
 | `ISLAND_LOCK_DIR` | Folder for the per-router lock files that make the MCP server, `island-axi`, agents and setup take turns on a router (must be under the working or home directory) | `~/.island-router/locks` |
 
@@ -165,7 +171,7 @@ claude mcp add-json --scope user island-router-mcp \
 - **Settings outside the configure actions above.** For example: port forwarding, firewall, VPN peers and VPN server, dynamic DNS, IPv6, addresses or DHCP on existing interfaces (only VLANs it creates), router passwords and SSH keys, backup, restore and `rollback`, reboot (`reload`), packages, history export setup, and factory reset. Use the Island app or a direct SSH session as `admin`.
 - **Any router command.** `command` runs only the allowlisted `show` commands in [`src/allowedCommands.ts`](src/allowedCommands.ts). It refuses config commands such as `write network` or `history ...`.
 - **A change without saving it.** Every configure action except `update` and `clear_update` runs `write memory` as soon as it succeeds. There is no "try it, then save" step.
-- **Writes with the read-only `user` login.** Configure actions need the `admin` login.
+- **Writes with the read-only `user` login.** Configure actions always use the `admin` login; `readOnlyLogin` only changes how reads log in.
 - **Work on a schedule.** Audits, drift checks and config pulls run only when you or an agent call them. Use cron or CI to schedule them.
 - **First-time router access.** The SSH password must be set in the Island app before the server can connect. After failed logins the router refuses SSH for 60 seconds.
 - **Older syslog format in the local Grafana stack.** Its Promtail receiver reads RFC 5424 syslog. Messages in the older RFC 3164 format are dropped.
@@ -179,11 +185,25 @@ Tool errors come back with `isError: true` and a JSON body (`error`, plus `help`
 - **SSH host-key verification:** Verified against `~/.ssh/known_hosts`, `ROUTER_KNOWN_HOSTS`, or per-device `hostKeyFingerprint` by default (explicit opt-in `ISLAND_SSH_INSECURE_HOST_KEY=true` for isolated lab setups).
 - **Allowlisted reads & validated writes:** Reads run allowlisted `show` commands (`src/allowedCommands.ts`); writes validate MAC, IP, hostname, and control characters before SSH and require explicit confirmation (`--confirm`, `confirmation_phrase: "apply_change"`, or ADK HITL).
 - **No partial saves:** Each config command's reply is checked for router errors (`% Unknown command`, `Invalid input`, `Error:` …). On an error the action stops and `write memory` is skipped, so startup-config is never overwritten with a failed or half-applied change. A failed `create_vlan` also leaves interface context with `end`.
-- **Read-only mode and audit trail:** `ISLAND_READ_ONLY=true` blocks all writes. Every write attempt (allowed, failed, or refused) is logged as one JSON line with secrets redacted, to stderr or `ISLAND_AUDIT_LOG`.
+- **Read-only mode and audit trail:** `ISLAND_READ_ONLY=true` blocks all writes. Every write attempt (allowed, failed, or refused) is logged as one JSON line with secrets redacted, to stderr or `ISLAND_AUDIT_LOG`. Each line says who: `actor` (computer account, machine, process id, MCP client name, optional `ISLAND_AUDIT_ACTOR` label) and `router_user` (the router login used).
+- **Least-privilege reads:** with `readOnlyLogin` set, reads log in as the router's read-only account, so only writes hold the `admin` login.
 - **One change at a time per router:** Calls to the same router are queued, so two writes can never interleave or race on `write memory`.
 - **Local-first isolation:** The router password lives in the OS keychain (or a `0600` `~/.island-router/.env` when no keychain exists) and is never written to `devices.json`, MCP client configs, or stdout/stderr; optional Grafana credentials live in `observability/.env`, local Loki/Grafana ports bind to loopback (`127.0.0.1`), and the package ships with zero third-party telemetry.
 
 See [`SECURITY.md`](SECURITY.md) for the full threat model and private vulnerability reporting process.
+
+## Agents (optional)
+
+`island-agent` runs the Google ADK workflows: a fleet audit (compliance and config drift against a golden baseline) and a firmware preflight (snapshot, runbook, post-upgrade diff). They need the optional package `@google/adk`, which a plain install leaves out:
+
+```bash
+npm install -g island-router-mcp @google/adk
+island-agent fleet-audit --demo-healthy            # offline demo
+island-agent fleet-audit --live --baseline-file golden.cfg
+island-agent firmware-preflight --live --device island-main
+```
+
+From a source checkout: `npm run build && npm run agent -- fleet-audit --demo-drift`. Without `@google/adk`, `island-agent` prints these install steps instead of crashing. Agent writes go through the same confirmation, read-only mode, lock and audit log as every other surface.
 
 ## Skills
 
@@ -211,6 +231,8 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model and private vulnerabi
 | Syslog level rejected | Send `0`–`7`, not `info`. |
 | `Invalid device inventory '…devices.json'` / `CONFIG_ERROR` | Fix the listed entries (see `devices.example.json`) or delete the file to use `ROUTER_*` variables. |
 | `Router rejected '…'` / `ROUTER_REJECTED` | The router refused a command. Nothing was saved; check the values and retry. |
+| `Router refused '<show command>'` / `ROUTER_REJECTED` / `router_refused` | The router refused a read. If the device has `readOnlyLogin`, that login may not be allowed to run it; remove `readOnlyLogin` to read as admin. |
+| `island-agent needs the optional package @google/adk` | Install it next to this package: `npm install -g island-router-mcp @google/adk`. |
 | `Read-only mode is on` / `READ_ONLY` | `ISLAND_READ_ONLY` is set for this server or shell. Unset it to allow writes. |
 | `Router … is busy` / `ROUTER_BUSY` | Another Island program (MCP server, `island-axi`, agent, or setup) is using that router. Calls wait up to 60 s, then give up; nothing was sent. Retry when it finishes. If none is running, delete the lock file named in the message. |
 
@@ -223,7 +245,7 @@ ISLAND_LIVE_TEST=1 npm run test:live                            # first device i
 ISLAND_LIVE_TEST=1 ISLAND_LIVE_DEVICE=island-main npm run test:live
 ```
 
-It is read-only: it forces `ISLAND_READ_ONLY` on and sends only `show` commands. It checks login and prompt detection, output cleaning, long output, error detection, the read queries, session reuse, and that two programs take turns on the router. It uses your saved password (OS keychain or `ROUTER_PASS`) and never prints router output.
+It is read-only: it forces `ISLAND_READ_ONLY` on and sends only `show` commands. It checks login and prompt detection, output cleaning, long output, error detection, the read queries, session reuse, and that two programs take turns on the router. If the device has `readOnlyLogin`, it also logs in with it and lists the allowed `show` commands that login may not run (command names only). It uses your saved passwords (OS keychain, `ROUTER_PASS`, `ROUTER_READ_PASS`) and never prints router output.
 
 ## Roadmap
 

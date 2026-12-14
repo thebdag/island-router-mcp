@@ -18,6 +18,7 @@ import {
   validatePrivateKeyPathInput,
   validateRouterHostInput,
 } from "../src/installer/steps/router.js";
+import { answerReadLoginPrompt, isReadLoginPrompt, READ_LOGIN_YES } from "./helpers/readLoginPrompt.js";
 
 const execFileAsync = promisify(execFile);
 const CANCEL = Symbol("cancel");
@@ -82,7 +83,14 @@ function createScriptedPrompts(answers: Array<unknown>): ScriptedPromptHarness {
   const adapter: PromptAdapter = {
     text: async (opts) => nextAnswer<string | symbol>(opts.validate),
     password: async (opts) => nextAnswer<string | symbol>(opts.validate),
-    confirm: async () => nextAnswer<boolean | symbol>(),
+    confirm: async (opts) => {
+      if (isReadLoginPrompt(opts.message)) {
+        const answer = answerReadLoginPrompt(answers, idx);
+        if (answer.consumed) idx += 1;
+        return answer.value;
+      }
+      return nextAnswer<boolean | symbol>();
+    },
     select: async () => nextAnswer<any>(),
     multiselect: async () => nextAnswer<any>(),
     spinner: () => ({
@@ -910,6 +918,81 @@ describe("guided installer end-to-end workflows", () => {
     });
     expect(reset.exitCode).toBe(0);
     expect(keychain.size).toBe(0);
+  });
+
+  it("saves an optional read-only login for reads and removes it when declined", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const { keychain, secrets } = fakeKeychain();
+    const mockRouter = fakeRouter("Router");
+    const baseDeps = { router: mockRouter, axiHooks: fakeAxiHooks(), homeDir: tempHome, caps: TEST_CAPS, secrets };
+    const routerAnswers = ["island-edge-1", "192.168.2.1", "22", "admin", "password", "Admin!Pass", "Primary"];
+
+    // First run: say yes to the read-only login.
+    const first = createScriptedPrompts([...routerAnswers, READ_LOGIN_YES, "user", "Read!Pass", [], false, false]);
+    const run1 = await runInstaller({ argv: [], isTty: true, configRoot, deps: { ...baseDeps, prompts: first.adapter } });
+    expect(run1.exitCode).toBe(0);
+    expect(mockRouter.testConnection).toHaveBeenLastCalledWith(
+      expect.objectContaining({ username: "user", loginRole: "read", host: "192.168.2.1" }),
+      "Read!Pass",
+    );
+    expect(keychain.get("router:island-edge-1")).toBe("Admin!Pass");
+    expect(keychain.get("router:island-edge-1:read")).toBe("Read!Pass");
+    const devices1 = JSON.parse(fs.readFileSync(path.join(configRoot, "devices.json"), "utf8"));
+    expect(devices1[0].readOnlyLogin).toEqual({ username: "user", authMethod: "password" });
+    expect(devices1[0].username).toBe("admin");
+    const env1 = fs.readFileSync(path.join(configRoot, ".env"), "utf8");
+    expect(env1).not.toContain("Read!Pass");
+    expect(first.logs.join("\n")).not.toContain("Read!Pass");
+
+    // Re-run: keep it, pressing Enter to reuse the saved read-only password.
+    const second = createScriptedPrompts(["update_router", ...routerAnswers, READ_LOGIN_YES, "user", ""]);
+    const run2 = await runInstaller({ argv: [], isTty: true, configRoot, deps: { ...baseDeps, prompts: second.adapter } });
+    expect(run2.exitCode).toBe(0);
+    expect(mockRouter.testConnection).toHaveBeenLastCalledWith(expect.objectContaining({ loginRole: "read" }), "Read!Pass");
+
+    // Re-run: decline it; reads go back to the admin login.
+    const third = createScriptedPrompts(["update_router", ...routerAnswers]);
+    const run3 = await runInstaller({ argv: [], isTty: true, configRoot, deps: { ...baseDeps, prompts: third.adapter } });
+    expect(run3.exitCode).toBe(0);
+    const devices3 = JSON.parse(fs.readFileSync(path.join(configRoot, "devices.json"), "utf8"));
+    expect(devices3[0].readOnlyLogin).toBeUndefined();
+    expect(keychain.has("router:island-edge-1:read")).toBe(false);
+    expect(keychain.get("router:island-edge-1")).toBe("Admin!Pass");
+  });
+
+  it("a failing read-only login can be skipped without saving it or leaking its password", async () => {
+    const configRoot = path.join(tempHome, ".island-router");
+    const { keychain, secrets } = fakeKeychain();
+    const testConnection = vi
+      .fn()
+      .mockResolvedValueOnce(routerInfo("Router"))
+      .mockRejectedValueOnce(new Error("All configured authentication methods failed (tried Bad!Read)"));
+    const harness = createScriptedPrompts([
+      "island-edge-1", "192.168.2.1", "22", "admin", "password", "Admin!Pass", "Primary",
+      READ_LOGIN_YES, "user", "Bad!Read",
+      "skip",
+      [], false, false,
+    ]);
+    const run = await runInstaller({
+      argv: [],
+      isTty: true,
+      configRoot,
+      deps: {
+        router: { testConnection, configureSyslog: vi.fn() },
+        axiHooks: fakeAxiHooks(),
+        homeDir: tempHome,
+        caps: TEST_CAPS,
+        secrets,
+        prompts: harness.adapter,
+      },
+    });
+    expect(run.exitCode).toBe(0);
+    const devices = JSON.parse(fs.readFileSync(path.join(configRoot, "devices.json"), "utf8"));
+    expect(devices[0].readOnlyLogin).toBeUndefined();
+    expect(keychain.has("router:island-edge-1:read")).toBe(false);
+    const output = [...harness.logs, ...harness.spinnerEvents].join("\n");
+    expect(output).toContain("Read-only login check failed");
+    expect(output).not.toContain("Bad!Read");
   });
 
   it("tells the operator how to point island-axi at a custom config directory", async () => {

@@ -372,3 +372,19 @@ describe("Firmware Upgrade ADK Workflow & Pre-flight Guardrails", () => {
     expect(textReplies.join("\n")).toContain("Upgrade Runbook");
   });
 });
+
+describe("island-agent launcher", () => {
+  it("recognises only a missing @google/adk as the install-help case", async () => {
+    const { isMissingAdk, ADK_INSTALL_HELP } = await import("../src/agents/launcher.js");
+    const missing = Object.assign(new Error("Cannot find package '@google/adk' imported from /x/launcher.js"), {
+      code: "ERR_MODULE_NOT_FOUND",
+    });
+    const nested = Object.assign(new Error("Cannot find package 'mikro-orm' imported from /x/adk/index.js"), {
+      code: "ERR_MODULE_NOT_FOUND",
+    });
+    expect(isMissingAdk(missing)).toBe(true);
+    expect(isMissingAdk(nested)).toBe(false);
+    expect(isMissingAdk(new Error("boom"))).toBe(false);
+    expect(ADK_INSTALL_HELP).toContain("npm install -g island-router-mcp @google/adk");
+  });
+});

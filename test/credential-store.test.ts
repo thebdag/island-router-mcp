@@ -97,13 +97,51 @@ describe("credentialStore", () => {
     await forgetRouterPasswords(store, ["a", "b", "a"]);
     expect(data.size).toBe(0);
   });
+
+  it("keeps the read-only login password in its own entry", async () => {
+    expect(routerPasswordAccount("r1")).toBe("router:r1");
+    expect(routerPasswordAccount("r1", "read")).toBe("router:r1:read");
+
+    const { store, data } = memoryStore();
+    await saveRouterPassword(store, "r1", "admin-pw");
+    await saveRouterPassword(store, "r1", "read-pw", "read");
+    expect(await readRouterPassword(store, "r1")).toEqual({ password: "admin-pw" });
+    expect(await readRouterPassword(store, "r1", "read")).toEqual({ password: "read-pw" });
+
+    // Narrowed forget (key auth for admin) keeps the read-only entry.
+    await forgetRouterPasswords(store, ["r1"], ["admin"]);
+    expect([...data.keys()]).toEqual(["router:r1:read"]);
+    await forgetRouterPasswords(store, ["r1"]);
+    expect(data.size).toBe(0);
+  });
 });
 
 describe("resolveRouterPassword", () => {
   const savedEnv = process.env["ROUTER_PASS"];
+  const savedReadEnv = process.env["ROUTER_READ_PASS"];
   afterEach(() => {
     if (savedEnv === undefined) delete process.env["ROUTER_PASS"];
     else process.env["ROUTER_PASS"] = savedEnv;
+    if (savedReadEnv === undefined) delete process.env["ROUTER_READ_PASS"];
+    else process.env["ROUTER_READ_PASS"] = savedReadEnv;
+  });
+
+  it("the read-only login uses ROUTER_READ_PASS or its own keychain entry, never the admin password", async () => {
+    const readDevice: DeviceConfig = { ...device, username: "user", loginRole: "read" };
+    const { store, data } = memoryStore();
+    data.set(routerPasswordAccount(device.id), "admin-keychain");
+    process.env["ROUTER_PASS"] = "admin-env";
+    delete process.env["ROUTER_READ_PASS"];
+
+    await expect(resolveRouterPassword(readDevice, undefined, store)).rejects.toThrow(/read-only login/);
+
+    data.set(routerPasswordAccount(device.id, "read"), "read-keychain");
+    expect(await resolveRouterPassword(readDevice, undefined, store)).toBe("read-keychain");
+
+    process.env["ROUTER_READ_PASS"] = "read-env";
+    expect(await resolveRouterPassword(readDevice, undefined, store)).toBe("read-env");
+    // The admin login is unaffected by the read-only settings.
+    expect(await resolveRouterPassword(device, undefined, store)).toBe("admin-env");
   });
 
   it("prefers explicit, then ROUTER_PASS, then the keychain", async () => {

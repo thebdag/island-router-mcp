@@ -22,7 +22,9 @@ import {
   getSessionPoolSettings,
   pooledSessionCount,
   sessionPoolEnabledFromEnv,
+  readLoginDevice,
   withDeviceLock,
+  withReadSession,
   withSession,
 } from "../src/core/session.js";
 
@@ -157,6 +159,21 @@ describe("idle session pool", () => {
     expect(pooledSessionCount()).toBe(1);
   });
 
+  it("pools the admin and read-only logins separately and never mixes them", async () => {
+    configureSessionPool({ enabled: true, idleTtlMs: 5_000 });
+    const dev: DeviceConfig = { ...DEV_A, readOnlyLogin: { username: "user", authMethod: "password" } };
+    const write1 = await withSession(dev, async (s) => s);
+    const read1 = await withReadSession(dev, async (s) => s);
+    const write2 = await withSession(dev, async (s) => s);
+    const read2 = await withReadSession(dev, async (s) => s);
+    expect(mockOpenSession).toHaveBeenCalledTimes(2);
+    expect(write1).toBe(write2);
+    expect(read1).toBe(read2);
+    expect(read1).not.toBe(write1);
+    expect(pooledSessionCount()).toBe(2);
+    expect(mockOpenSession.mock.calls[1]?.[0]).toMatchObject({ username: "user", loginRole: "read" });
+  });
+
   it("does not pool a session whose callback failed", async () => {
     configureSessionPool({ enabled: true });
     await expect(
@@ -246,5 +263,32 @@ describe("idle session pool", () => {
     for (const off of ["off", "OFF", "false", "0", "no"]) {
       expect(sessionPoolEnabledFromEnv({ ISLAND_SSH_POOL: off })).toBe(false);
     }
+  });
+});
+
+describe("read-only login device", () => {
+  it("swaps only the login; without readOnlyLogin the device is unchanged", () => {
+    expect(readLoginDevice(DEV_A)).toBe(DEV_A);
+    const dev: DeviceConfig = {
+      ...DEV_A,
+      hostKeyFingerprint: "SHA256:abc",
+      readOnlyLogin: { username: "user", authMethod: "key", privateKeyPath: "/k" },
+    };
+    expect(readLoginDevice(dev)).toEqual({
+      id: "a",
+      host: "192.0.2.1",
+      port: 22,
+      hostKeyFingerprint: "SHA256:abc",
+      description: undefined,
+      username: "user",
+      authMethod: "key",
+      privateKeyPath: "/k",
+      loginRole: "read",
+    });
+  });
+
+  it("shares the router lock with admin sessions", () => {
+    const dev: DeviceConfig = { ...DEV_A, readOnlyLogin: { username: "user", authMethod: "password" } };
+    expect(deviceLockKey(readLoginDevice(dev))).toBe(deviceLockKey(dev));
   });
 });

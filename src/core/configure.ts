@@ -14,7 +14,7 @@ import { parseInterfaceSummary } from "../parsers/interfaces.js";
 import { parseSyslogConfig } from "../parsers/logs.js";
 import { parseVersion } from "../parsers/system.js";
 import { parseVlans } from "../parsers/vlans.js";
-import { auditWriteAttempt, type AuditSurface } from "./audit.js";
+import { annotateAuditAttempt, auditWriteAttempt, type AuditSurface } from "./audit.js";
 import { assertCliSuccess, findCliError, VlanPartialFailureError } from "./cliErrors.js";
 import { assertWritesAllowed } from "./readOnly.js";
 
@@ -661,10 +661,13 @@ export async function dispatchConfigure(
     {
       surface: context.surface ?? "core",
       deviceId: dev.id,
+      routerUser: dev.username,
       action: params.action,
       params,
     },
     async () => {
+      // Outer adapters (MCP, AXI) opened the attempt before they knew the device.
+      annotateAuditAttempt({ deviceId: dev.id, routerUser: dev.username });
       assertWritesAllowed(params.action);
       const handler = configureHandlers[params.action];
       if (!handler) throw new Error(`Unknown configure action: '${params.action}'`);

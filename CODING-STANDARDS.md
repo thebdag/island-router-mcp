@@ -294,11 +294,15 @@ Keep `.agent/skills/island-axi/SKILL.md` and `skills/island-axi/SKILL.md` identi
 | `ROUTER_IP` | Fallback host (preferred) | `192.168.2.1` |
 | `ROUTER_HOST` | Fallback host (legacy alias) | `192.168.2.1` |
 | `ROUTER_KEY` | SSH private key content | — |
+| `ROUTER_READ_PASS` | Read-only login password (`loginRole: "read"`); never falls back to `ROUTER_PASS` | — |
+| `ROUTER_READ_USER` | Read-only login username for the env fallback device (turns it on) | `user` |
+| `ROUTER_READ_KEY` | Read-only login private key content (`authMethod: "key"`) | — |
 | `ROUTER_PORT` | Fallback port | `22` |
 | `ROUTER_USER` | Fallback username | `admin` |
 | `ISLAND_DEVICE_ID` | Fallback device ID | `island-default` |
 | `ISLAND_READ_ONLY` | `true`/`1` refuses every configure action before SSH (`src/core/readOnly.ts`) | off |
 | `ISLAND_AUDIT_LOG` | Append write-audit JSON lines to this file (confined via `resolveLocalPath`) | stderr |
+| `ISLAND_AUDIT_ACTOR` | Label stored as `actor.label` in audit records (trimmed, redacted, ≤ 64 chars) | — |
 | `ISLAND_SSH_POOL` | `off` disables MCP-server SSH session reuse | on (MCP server only) |
 | `ISLAND_LOCK_DIR` | Cross-process router lock directory (confined via `resolveLocalPath`) | `~/.island-router/locks` |
 | `ISLAND_LIVE_TEST` / `ISLAND_LIVE_DEVICE` | `1` enables the read-only live suite (`npm run test:live`); device id to test | off / first device |
