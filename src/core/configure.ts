@@ -274,26 +274,19 @@ function reservationRows(listing: string, mac: string): string[][] {
 
 const readReservations = (s: ShellSession): Promise<string> => runRead(s, "show ip dhcp-reservations", 2000);
 
-export async function configAddDhcp(
-  dev: DeviceConfig,
-  mac: string,
-  ip: string,
-  hostname?: string,
-) {
+export async function configAddDhcp(dev: DeviceConfig, mac: string, ip: string) {
   validateMac(mac);
   validateIp(ip);
-  if (hostname) validateHostname(hostname);
 
-  const wanted = hostname ? [ip, hostname] : [ip];
   const change = await saveChange(
     dev,
-    async (step) => [await step.run(`ip dhcp-reserve ${ip} ${mac}${hostname ? ` ${hostname}` : ""}`, 2000)],
+    async (step) => [await step.run(`ip dhcp-reserve ${ip} ${mac}`, 2000)],
     readReservations,
     (listing) => {
       const rows = reservationRows(listing, mac);
       if (rows.length === 0) return { verified: false, detail: `${mac} is not in the list of reservations` };
-      if (rows.some((row) => wanted.every((value) => row.includes(value.toLowerCase())))) return { verified: true };
-      return { verified: false, detail: `the reservation for ${mac} does not show ${wanted.join(" and ")}` };
+      if (rows.some((row) => row.includes(ip.toLowerCase()))) return { verified: true };
+      return { verified: false, detail: `the reservation for ${mac} does not show ${ip}` };
     },
   );
 
@@ -302,7 +295,6 @@ export async function configAddDhcp(
     device_id: dev.id,
     mac,
     ip,
-    hostname: hostname ?? null,
     config_output: change.replies[0],
     write_output: change.writeOut,
     reservations: change.read,
@@ -369,10 +361,10 @@ export async function configSyslog(
       const [host, inlinePort] = shown.server.split(":");
       return allOf([
         compare("syslog server", serverIp, host, false),
-        // The router leaves out the port when it is the default.
+        // The router leaves out the port and the protocol when they are the default.
         compare("syslog port", port, shown.port ?? inlinePort ?? 514, false),
         compare("syslog level", level, shown.level === levelName ? level : shown.level, null),
-        compare("syslog protocol", normalizedProtocol, shown.protocol, null),
+        compare("syslog protocol", normalizedProtocol, shown.protocol ?? "udp", null),
       ]);
     },
   );
@@ -901,8 +893,7 @@ export interface ConfigureParams {
 type ConfigureHandler = (dev: DeviceConfig, p: ConfigureParams) => Promise<Record<string, unknown>>;
 
 const configureHandlers: Record<string, ConfigureHandler> = {
-  add_dhcp: (dev, p) =>
-    configAddDhcp(dev, requireParam(p.mac, "mac"), requireParam(p.ip, "ip"), p.hostname),
+  add_dhcp: (dev, p) => configAddDhcp(dev, requireParam(p.mac, "mac"), requireParam(p.ip, "ip")),
   remove_dhcp: (dev, p) => configRemoveDhcp(dev, requireParam(p.mac, "mac")),
   set_syslog: (dev, p) =>
     configSyslog(

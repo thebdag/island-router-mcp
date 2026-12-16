@@ -48,7 +48,7 @@ const ACTION_TO_CORE: Record<Action, string> = {
 };
 
 const ACTION_FLAGS: Record<Action, string[]> = {
-  "add-dhcp": ["device", "mac", "ip", "hostname", "confirm"],
+  "add-dhcp": ["device", "mac", "ip", "confirm"],
   "remove-dhcp": ["device", "mac", "confirm"],
   "set-syslog": ["device", "server-ip", "port", "level", "protocol", "confirm"],
   "remove-syslog": ["device", "confirm"],

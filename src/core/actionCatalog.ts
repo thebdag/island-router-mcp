@@ -191,14 +191,8 @@ const CONFIGURE_SPECS: ActionSpec[] = [
     [
       { name: "mac", type: "string", required: true, description: "MAC address" },
       { name: "ip", type: "string", required: true, description: "IPv4 address to reserve" },
-      {
-        name: "hostname",
-        type: "string",
-        required: false,
-        description: "Optional hostname label",
-      },
     ],
-    { mac: "aa:bb:cc:dd:ee:ff", ip: EXAMPLE_DHCP_IPV4, hostname: "nas" },
+    { mac: "aa:bb:cc:dd:ee:ff", ip: EXAMPLE_DHCP_IPV4 },
   ),
   makeSpec(
     "remove_dhcp",

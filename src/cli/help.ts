@@ -285,7 +285,7 @@ WRITE operations. Requires --confirm. Most actions persist with write memory.
 Firmware update/clear-update do not use write memory (not config changes).
 
 ACTIONS
-  add-dhcp --mac <mac> --ip <ip> [--hostname <name>]
+  add-dhcp --mac <mac> --ip <ip>
   remove-dhcp --mac <mac>
   set-syslog --server-ip <ip> [--port 514] [--level 0-7] [--protocol udp|tcp]
   remove-syslog
