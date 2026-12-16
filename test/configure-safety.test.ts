@@ -12,7 +12,7 @@ vi.mock("../src/islandSsh.js", () => ({
   runCommands: vi.fn(),
 }));
 
-import { assertCliSuccess, CliCommandError, findCliError } from "../src/core/cliErrors.js";
+import { assertCliSuccess, CliCommandError, findCliError, isHarmlessReply, UnknownOutcomeError } from "../src/core/cliErrors.js";
 import { dispatchConfigure, VlanPartialFailureError, type ConfigureParams } from "../src/core/configure.js";
 
 const DEV: DeviceConfig = {
@@ -40,6 +40,7 @@ beforeEach(() => {
     const failure = failures.get(cmd);
     if (failure !== undefined) return failure;
     if (cmd === "write memory") return "Configuration saved";
+    if (cmd === "show ip dhcp-reservations") return "192.0.2.10 aa:bb:cc:dd:ee:01";
     return "";
   });
 });
@@ -57,6 +58,14 @@ describe("findCliError / assertCliSuccess", () => {
       "Incomplete command",
       "Save failed: read-only filesystem",
       "line one\n% Unknown command",
+      "Permission denied",
+      "Cannot write startup-config: No space left on device",
+      "Flash is full",
+      "startup-config is read-only",
+      "Operation not permitted",
+      "Update cancelled",
+      "12 packages, 1 failed",
+      "Verifying block 0 failed",
     ]) {
       expect(findCliError(output), output).not.toBeNull();
     }
@@ -71,8 +80,19 @@ describe("findCliError / assertCliSuccess", () => {
       "cpu 5%",
       "0 errors",
       "Island Router firmware version 4.1.0",
+      "Installed 4.2.0: 12 packages, 0 failed",
+      "12 installed and 0 packages failed",
     ]) {
       expect(findCliError(output), output).toBeNull();
+    }
+  });
+
+  it("knows only plain confirmations as harmless", () => {
+    for (const output of ["", "\n", "OK", "[OK]", "Building configuration...\n[OK]", "Configuration saved.", "Done"]) {
+      expect(isHarmlessReply(output), output).toBe(true);
+    }
+    for (const output of ["Address 192.0.2.9 is already reserved", "OK\nvlan10 is in use", "Configuration not saved"]) {
+      expect(isHarmlessReply(output), output).toBe(false);
     }
   });
 
@@ -96,7 +116,7 @@ describe("findCliError / assertCliSuccess", () => {
 describe("write actions stop before write memory on CLI errors", () => {
   const cases: Array<{ params: ConfigureParams; failing: string }> = [
     { params: { action: "add_dhcp", mac: "aa:bb:cc:dd:ee:01", ip: "192.0.2.10" }, failing: "ip dhcp-reserve 192.0.2.10 aa:bb:cc:dd:ee:01" },
-    { params: { action: "remove_dhcp", mac: "aa:bb:cc:dd:ee:01" }, failing: "no ip dhcp-reserve aa:bb:cc:dd:ee:01" },
+    { params: { action: "remove_dhcp", mac: "aa:bb:cc:dd:ee:01" }, failing: "no ip dhcp-reserve 192.0.2.10 aa:bb:cc:dd:ee:01" },
     { params: { action: "remove_syslog" }, failing: "no syslog server" },
     { params: { action: "set_hostname", hostname: "lab" }, failing: "hostname lab" },
     { params: { action: "set_auto_update", days: "sunday" }, failing: "auto-update days sunday" },
@@ -232,6 +252,10 @@ describe("create_vlan partial failure", () => {
   });
 
   it("still succeeds and saves when every step is accepted", async () => {
+    failures.set(
+      "show running-config",
+      "interface vlan20\n parent en2\n ip address 192.0.2.1/24\n ip dhcp-scope 50-200\nend",
+    );
     const result = await dispatchConfigure(DEV, VLAN);
     expect(result.applied).toBe(true);
     expect(sentCommands().slice(-4)).toEqual([
@@ -253,8 +277,36 @@ describe("AXI error mapping", () => {
     ).rejects.toMatchObject({ code: "ROUTER_REJECTED" });
     await expect(
       callCore(async () => {
-        throw new VlanPartialFailureError("vlan5", "parent en9", ["interface vlan5"], true, new Error("x"));
+        throw new VlanPartialFailureError("vlan5", "parent en9", ["interface vlan5"], true, new CliCommandError("parent en9", "% x", "% x"));
       }),
     ).rejects.toMatchObject({ code: "ROUTER_REJECTED" });
+  });
+
+  it.each([
+    ["write memory", "not saved"],
+    ["update https://fw.example.com/a.bin", "show version"],
+    ["clear update", "show version"],
+  ])("does not advise a plain retry after a refused '%s'", async (cmd, advice) => {
+    const { callCore } = await import("../src/cli/session.js");
+    const err = await callCore(async () => {
+      throw new CliCommandError(cmd, "% Failed", "% Failed");
+    }).catch((e: unknown) => e as { suggestions: string[] });
+    expect(err.suggestions.join(" ")).toContain(advice);
+    expect(err.suggestions.join(" ")).not.toContain("check the values and retry");
+  });
+
+  it("says a write is unconfirmed when its reply is missing, even if the text looks like a validation error", async () => {
+    const { callCore } = await import("../src/cli/session.js");
+    const lost = new Error("SSH session closed; last line: reboot required");
+    for (const thrown of [
+      new UnknownOutcomeError("hostname x", `No reliable reply to 'hostname x': ${lost.message}.`, lost),
+      new VlanPartialFailureError("vlan5", "parent en9", ["interface vlan5"], false, lost),
+    ]) {
+      const err = await callCore(async () => {
+        throw thrown;
+      }).catch((e: unknown) => e as { code: string; suggestions: string[] });
+      expect(err.code).toBe("UNCONFIRMED");
+      expect(err.suggestions.join(" ")).toContain("do not retry before you have checked");
+    }
   });
 });

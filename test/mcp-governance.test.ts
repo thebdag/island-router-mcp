@@ -67,6 +67,7 @@ beforeEach(() => {
   configureAuditSink((line) => auditLines.push(line));
   mockOpenSession.mockResolvedValue({ closed: false } as unknown as ShellSession);
   mockRunCommand.mockImplementation(async (_s: unknown, cmd: string) =>
+    cmd === "show running-config" ? "hostname lab\nled level 40" :
     cmd === "write memory" ? "Configuration saved" : "",
   );
 });
@@ -280,6 +281,18 @@ describe("audit log", () => {
     expect(record!.actor.label!.startsWith("nightly-cron ")).toBe(true);
     expect(record!.actor.label!.length).toBeLessThanOrEqual(64);
     expect(record!.actor.client).toBeNull();
+  });
+
+  it.each([
+    ["a change that was not confirmed", { applied: null, warning: "Not confirmed" }, "unconfirmed"],
+    ["a removal the router still shows", { removed: false, warning: "still listed" }, "unconfirmed"],
+    ["a saved change that cannot be read back", { configured: true, verified: null, warning: "not verified" }, "ok"],
+    ["an update with nothing to install", { updated: false }, "ok"],
+  ])("records the outcome of %s", async (_name, result, status) => {
+    await auditWriteAttempt({ surface: "axi", action: "set_led" }, async () => result);
+    const [record] = auditRecords();
+    expect(record!.status).toBe(status);
+    expect(record!.warning).toBe((result as { warning?: string }).warning);
   });
 
   it("audits island-axi writes (ok, and denied without --confirm)", async () => {

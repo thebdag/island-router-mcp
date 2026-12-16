@@ -386,8 +386,10 @@ describe("guided installer end-to-end workflows", () => {
             "Router",
             vi.fn().mockResolvedValue(
               opts.syslogResult ?? {
+                configured: true,
+                verified: true,
+                server_ip: "192.168.2.50",
                 level: 6,
-                verified_config: { server: "192.168.2.50:1514" },
               },
             ),
           ),
@@ -421,15 +423,18 @@ describe("guided installer end-to-end workflows", () => {
       expect(out).not.toContain("Docker not running");
     });
 
-    it("warns when show syslog does not list a server after the push", async () => {
+    it("warns, and does not claim success, when the router does not confirm the push", async () => {
       const { res, harness } = await runLocalGrafana({
         fetchStatus: 200,
         composeUpExit: 0,
-        syslogResult: { level: 6, verified_config: { server: null } },
+        syslogResult: { configured: null, verified: false, level: 6, warning: "the router does not show a syslog server." },
       });
-      expect(res.summary?.grafana?.syslogConfigured).toBe(true);
+      expect(res.summary?.grafana?.syslogConfigured).toBeNull();
       expect(res.summary?.grafana?.healthy).toBe(true);
-      expect(harness.spinnerEvents.some((e) => e.startsWith("stop:warn:") && e.includes("did not list a server"))).toBe(true);
+      expect(harness.spinnerEvents.some((e) => e.startsWith("stop:warn:") && e.includes("does not show a syslog server"))).toBe(true);
+      const out = harness.logs.join("\n");
+      expect(out).toContain("not confirmed");
+      expect(out).not.toContain("not pushed to router");
     });
   });
 

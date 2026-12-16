@@ -146,7 +146,10 @@ describe("core/query dispatchQuery", () => {
     expect(((await dispatchQuery(DEV, { action: "vpns" })) as Record<string, unknown>).device_id).toBe("island-test");
     expect(((await dispatchQuery(DEV, { action: "dhcp_reservations" })) as Record<string, unknown>).count).toBe(1);
     expect(((await dispatchQuery(DEV, { action: "speedtest" })) as Record<string, unknown>).count).toBe(1);
-    expect(((await dispatchQuery(DEV, { action: "history", time: "2h" })) as Record<string, unknown>).time_range).toBe("2h");
+    expect(await dispatchQuery(DEV, { action: "history", time: "2h" })).toMatchObject({
+      time_range: "2h",
+      command: "show history begin 2h first %m format json",
+    });
     expect(((await dispatchQuery(DEV, { action: "ntp" })) as Record<string, unknown>).device_id).toBe("island-test");
     expect(((await dispatchQuery(DEV, { action: "dns_redirects" })) as Record<string, unknown>).count).toBe(1);
     expect(((await dispatchQuery(DEV, { action: "vlans" })) as Record<string, unknown>).count).toBe(1);
@@ -168,6 +171,18 @@ describe("core/query dispatchQuery", () => {
 
 describe("core/configure dispatchConfigure", () => {
   it("executes every configure action at the global prompt with write memory (except update/clear_update)", async () => {
+    /** Replies of the read-backs, changed as the test goes on. */
+    const shown: Record<string, string> = {
+      "show ip dhcp-reservations": "192.0.2.10 aa:bb:cc:dd:ee:01 printer",
+      "show syslog": "",
+      "show running-config": SAMPLE_CONFIG.replace("syslog level 5", "syslog level 7"),
+    };
+    const answer = mockRunCommand.getMockImplementation()!;
+    mockRunCommand.mockImplementation(async (s: unknown, cmd: string) => {
+      if (cmd === "no ip dhcp-reserve 192.0.2.10 aa:bb:cc:dd:ee:01") shown["show ip dhcp-reservations"] = "";
+      return shown[cmd] ?? answer(s, cmd);
+    });
+
     const addDhcp = await dispatchConfigure(DEV, {
       action: "add_dhcp",
       mac: "aa:bb:cc:dd:ee:01",
@@ -188,6 +203,7 @@ describe("core/configure dispatchConfigure", () => {
     expect(setSyslogDefault.configured).toBe(true);
     expect(mockRunCommand).toHaveBeenCalledWith(FAKE_SESSION, "syslog server 192.0.2.50", 2000);
 
+    shown["show running-config"] = SAMPLE_CONFIG.replace(":514", ":1514\nsyslog protocol tcp");
     const setSyslogCustom = await dispatchConfigure(DEV, {
       action: "set_syslog",
       server_ip: "192.0.2.50",
@@ -198,17 +214,22 @@ describe("core/configure dispatchConfigure", () => {
     expect(setSyslogCustom.level_name).toBe("informational");
     expect(mockRunCommand).toHaveBeenCalledWith(FAKE_SESSION, "syslog server 192.0.2.50:1514", 2000);
 
+    expect(setSyslogCustom).toMatchObject({ configured: true, verified: true });
+
+    shown["show running-config"] = SAMPLE_CONFIG.replace(/^syslog.*\n/gm, "");
     expect((await dispatchConfigure(DEV, { action: "remove_syslog" })).removed).toBe(true);
-    expect((await dispatchConfigure(DEV, { action: "set_hostname", hostname: "Island-Lab" })).configured).toBe(true);
+    delete shown["show running-config"];
+    expect((await dispatchConfigure(DEV, { action: "set_hostname", hostname: "Island-Test" })).configured).toBe(true);
     expect((await dispatchConfigure(DEV, { action: "set_auto_update", days: "sunday", time_str: "03:00" })).configured).toBe(true);
-    expect((await dispatchConfigure(DEV, { action: "update" })).updated).toBe(true);
+    // The version does not change here, so nothing shows that the update installed anything.
+    expect((await dispatchConfigure(DEV, { action: "update" })).updated).toBeNull();
     expect((await dispatchConfigure(DEV, { action: "update", url: "https://example.com/fw.bin" })).url).toBe("https://example.com/fw.bin");
     expect((await dispatchConfigure(DEV, { action: "clear_update" })).cleared).toBe(true);
     expect((await dispatchConfigure(DEV, { action: "set_led", led_level: 50 })).led_level).toBe(50);
     expect((await dispatchConfigure(DEV, { action: "set_timezone", timezone: "UTC" })).configured).toBe(true);
     expect((await dispatchConfigure(DEV, { action: "set_ntp", ntp_server: "pool.ntp.org" })).configured).toBe(true);
     expect((await dispatchConfigure(DEV, { action: "add_dns_redirect", domain: "ads.example.com", redirect_server: "0.0.0.0" })).applied).toBe(true);
-    expect((await dispatchConfigure(DEV, { action: "remove_dns_redirect", domain: "ads.example.com" })).removed).toBe(true);
+    expect((await dispatchConfigure(DEV, { action: "remove_dns_redirect", domain: "gone.example.com" })).removed).toBe(true);
 
     const createVlan = await dispatchConfigure(DEV, {
       action: "create_vlan",
@@ -218,12 +239,12 @@ describe("core/configure dispatchConfigure", () => {
       description: "IoT VLAN",
       dhcp_server: true,
       dhcp_scope: "50-200",
-      dhcp_lease: 3600,
     });
-    expect(createVlan.applied).toBe(true);
+    expect(createVlan).toMatchObject({ applied: true, vlan: { vlanId: 10 } });
     expect(mockRunCommand).toHaveBeenCalledWith(FAKE_SESSION, "interface vlan10", 2000);
     expect(mockRunCommand).toHaveBeenCalledWith(FAKE_SESSION, "end", 2000);
 
+    shown["show running-config"] = "hostname Island-Test";
     const deleteVlan = await dispatchConfigure(DEV, { action: "delete_vlan", vlan_id: 10 });
     expect(deleteVlan.deleted).toBe(true);
     expect(mockRunCommand).toHaveBeenCalledWith(FAKE_SESSION, "no interface vlan10", 2000);
