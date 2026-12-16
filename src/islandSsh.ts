@@ -74,7 +74,7 @@ const PROMPT_LINE_RE = /^[\w.-]*(?:\([^)\r\n]*\))?[#>$]$/;
 const PROMPT_SHAPE_RE = /^[\w.@:/~-]*(?:\([\w.:/ -]+\)|\[[\w.:/ -]+\])? ?[#>$]$/;
 
 /** A line that may be asking something. `Try "?"` is part of the router's error replies. */
-const QUESTION_RE = /\?(?!")|[[(]\s*y\b|[[(]\s*yes\b|\by(?:es)?\s*\/\s*no?\b|\bconfirm\b|\bpassword\b|:\s*$/i;
+const QUESTION_RE = /\?(?!")|[[(]\s*y\b|[[(]\s*yes\b|\by(?:es)?\s*\/\s*no?\b|\bconfirm\b|\bpassword\b|(?::\s*$)/i;
 
 /** Prompts longer than this are treated as output, not a prompt. */
 const MAX_PROMPT_LENGTH = 64;
