@@ -19,6 +19,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ### Fixed
 - Saved passwords of two routers can no longer overwrite each other when one id is the other's plus `:read`. Only a router whose id ends in `:read` is affected: run setup again to save its password under the new keychain entry (`router:<id>:admin`). All other entries keep their names.
+- `ntp` reads the source table that fw 4.1.1 prints (chrony's layout). Before, the values in `associations` were in the wrong fields, such as `^*` as the server's name. `offset` is in milliseconds and `poll` in seconds, as in the other layout; fields the router does not show are empty or `null`.
 - `remove_dhcp` works. It sent only the MAC, which the router refuses with `Invalid IP address`; it now looks up the reservation and sends `no ip dhcp-reserve <ip> <mac>`. The result includes `ip`, and a MAC with no reservation is an error instead of `removed: true`. Found by the first real write on fw 4.1.1.
 - A slow reply is no longer returned as empty output, or as the answer to the next command. The router's exact prompt is learned at login, and only that prompt ends a command, so output that contains `>`, `#` or `--More--` no longer cuts a reply short or hangs it.
 - Output that never ends is capped at 4 MiB and stopped with Ctrl-C. `ping` stops after about 5 seconds and returns its statistics; before, it timed out.

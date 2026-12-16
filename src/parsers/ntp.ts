@@ -20,15 +20,20 @@ export interface NtpStatus {
   pollInterval: string;
 }
 
+/** One time source. Fields the router does not show are empty or null. */
 export interface NtpAssociation {
   remote: string;
   refid: string;
   stratum: number | null;
+  /** `server`, `peer` or `local clock` from a chrony table; ntpq's own letter otherwise. */
   type: string;
+  /** Time since the last reply: seconds, or with a unit (`12m`). */
   when: string;
+  /** Seconds between requests. */
   poll: string;
   reach: string;
   delay: number | null;
+  /** Milliseconds, with the sign the router shows. */
   offset: number | null;
   jitter: number | null;
   tally: string;  // *, +, -, etc.
@@ -196,6 +201,42 @@ export function parseNtpStatus(raw: string): NtpStatus {
   return status;
 }
 
+const CHRONY_MODES: Readonly<Record<string, string>> = { "^": "server", "=": "peer", "#": "local clock" };
+const MS_PER_UNIT: Readonly<Record<string, number>> = { ns: 1e-6, us: 1e-3, ms: 1, s: 1_000 };
+
+/** `-536us[` as milliseconds, or null when it is not a chrony sample. */
+function chronyOffsetMs(sample: string | undefined): number | null {
+  const [, value, unit] = /^([+-]?[\d.]+)(ns|us|ms|s)\[/.exec(sample ?? "") ?? [];
+  if (value === undefined || unit === undefined) return null;
+  return Number((Number(value) * MS_PER_UNIT[unit]!).toFixed(6));
+}
+
+/**
+ * Parse a line of chrony's sources table (fw 4.1.1), or return null when it is another format:
+ *   MS Name/IP address         Stratum Poll Reach LastRx Last sample
+ *   ^* 192.0.2.1                     2  10   377   739   -536us[ -673us] +/-   41ms
+ * Poll is a power of two. The table has no reference id, delay or jitter.
+ */
+function parseChronyLine(line: string): NtpAssociation | null {
+  const [, mode, tally, rest] = /^([=^#])([*+\-x~?])\s+(\S.*)$/.exec(line) ?? [];
+  if (mode === undefined || tally === undefined || rest === undefined) return null;
+  const [remote, stratum, poll, reach, when, sample] = rest.split(/\s+/);
+  if (!remote || !/^\d+$/.test(stratum ?? "") || !/^-?\d+$/.test(poll ?? "")) return null;
+  return {
+    remote,
+    refid: "",
+    stratum: Number(stratum),
+    type: CHRONY_MODES[mode] ?? "",
+    when: when ?? "",
+    poll: String(2 ** Number(poll)),
+    reach: reach ?? "",
+    delay: null,
+    offset: chronyOffsetMs(sample),
+    jitter: null,
+    tally,
+  };
+}
+
 /** Parse a single ntpq-style association/peer line. */
 function parseAssociationLine(line: string): NtpAssociation | null {
   if (SEPARATOR_RE.test(line)) return null;
@@ -233,6 +274,7 @@ function parseAssociationLine(line: string): NtpAssociation | null {
  *   ==============================================================================
  *   *ntp1.example.com   .GPS.      1 u   36   64  377    1.234   +0.567   0.123
  *   +ntp2.example.com   85.199.1.  2 u   42   64  377    2.345   -0.123   0.456
+ * or chrony's sources table, see `parseChronyLine`.
  */
 export function parseNtpAssociations(raw: string): NtpAssociation[] {
   const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
@@ -247,7 +289,7 @@ export function parseNtpAssociations(raw: string): NtpAssociation[] {
       continue;
     }
 
-    const assoc = parseAssociationLine(line);
+    const assoc = parseChronyLine(line) ?? parseAssociationLine(line);
     if (assoc) results.push(assoc);
   }
 
