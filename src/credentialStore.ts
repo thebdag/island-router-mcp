@@ -35,9 +35,17 @@ export interface PasswordReadResult {
 /** Which router login a saved password belongs to: the admin login or the read-only one. */
 export type RouterLoginRole = "admin" | "read";
 
-/** Keychain account name for one router login's SSH password. */
+/** Device ids whose plain admin account could be taken for another device's read-only one. */
+const AMBIGUOUS_ID_RE = /:read(?::admin)*$/i;
+
+/**
+ * Keychain account name for one router login's SSH password, different for every login:
+ * `router:<id>` (admin) and `router:<id>:read`. The admin account of an id that itself ends
+ * in `:read` gets `:admin` added, so it is not the read-only account of the id before it.
+ */
 export function routerPasswordAccount(deviceId: string, role: RouterLoginRole = "admin"): string {
-  return role === "read" ? `router:${deviceId}:read` : `router:${deviceId}`;
+  if (role === "read") return `router:${deviceId}:read`;
+  return AMBIGUOUS_ID_RE.test(deviceId) ? `router:${deviceId}:admin` : `router:${deviceId}`;
 }
 
 export function keychainLabel(platform: NodeJS.Platform): string {
