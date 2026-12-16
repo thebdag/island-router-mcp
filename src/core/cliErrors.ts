@@ -1,15 +1,18 @@
 /**
- * Detect Island Router CLI error output so write actions can stop before
- * `write memory` instead of persisting a failed or partial change.
+ * Sort the router's replies to write commands: an error (stop before `write memory`),
+ * a reply known to be harmless, or words not seen before (shown to the user as unconfirmed).
  */
 
 /**
  * Line patterns the Island CLI (and Cisco-style shells) use for errors:
  * `% Unknown command`, `% Incomplete command`, `% Invalid input detected`,
- * `Error: …`, `Ambiguous command`, `… failed`.
+ * `Error: …`, `Ambiguous command`, `… failed`, and the live Island reply
+ * `"<word>" is unknown.  Try "?"`.
  */
 const CLI_ERROR_PATTERNS: readonly RegExp[] = [
   /^%/,
+  /\bis unknown\b/i,
+  /\btry "\?"/i,
   /^error\b/i,
   /\berror:/i,
   /^invalid\b/i,
@@ -18,6 +21,24 @@ const CLI_ERROR_PATTERNS: readonly RegExp[] = [
   /\bambiguous command\b/i,
   /\bincomplete command\b/i,
   /\bfailed\b/i,
+  // Refusals in plain words. Only phrases that say the request itself was not carried out.
+  /\b(?:permission|access) denied\b/i,
+  /\bnot (?:permitted|allowed|authori[sz]ed|supported)\b/i,
+  /\bno space\b/i,
+  /\b(?:disk|flash|nvram|storage|file ?system)(?: is)? full\b/i,
+  /\bread-?only (?:file ?system|mode|user|login|account|access)\b|\bis read-?only\b/i,
+  /\b(?:request|operation|command|change|write|save|update)(?: was)? (?:refused|rejected|denied|aborted|cancell?ed)\b/i,
+  /^(?:cannot|can't|could not|unable to|no such)\b/i,
+];
+
+/** A count of zero failures, as in `12 packages, 0 failed`. Not `block 0 failed`. */
+const NONE_FAILED_RE = /(?:^|[,;:(]\s*|\d \w+ (?:and )?)(?:0|no|none|zero)(?: \w+){0,2} failed\b/gi;
+
+/** Replies that only say the command was done, matched against a whole line. */
+const HARMLESS_REPLY_PATTERNS: readonly RegExp[] = [
+  /^(?:\[ok\]|ok|done|success|saved)[.!]?$/i,
+  /^(?:building|saving|writing) (?:running-|startup-)?config(?:uration)?[ .]*(?:\[ok\]|ok|done)?\.?$/i,
+  /^(?:running-|startup-)?config(?:uration)? (?:has been |was )?saved[.!]?$/i,
 ];
 
 const MAX_OUTPUT_IN_ERROR = 500;
@@ -34,11 +55,20 @@ export function findCliError(output: string): string | null {
   for (const rawLine of output.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    if (CLI_ERROR_PATTERNS.some((re) => re.test(line))) {
+    const judged = line.replace(NONE_FAILED_RE, "");
+    if (CLI_ERROR_PATTERNS.some((re) => re.test(judged))) {
       return line;
     }
   }
   return null;
+}
+
+/** True when every line of `output` is blank or only says that the command was done. */
+export function isHarmlessReply(output: string): boolean {
+  return output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .every((line) => line === "" || HARMLESS_REPLY_PATTERNS.some((re) => re.test(line)));
 }
 
 export interface CliErrorContext {
@@ -67,6 +97,8 @@ export class CliCommandError extends Error {
       if (applied.length > 0) {
         parts.push(`Already applied to running-config (not saved): ${applied.join("; ")}.`);
       }
+    } else {
+      parts.push("Check 'show version' before retrying.");
     }
     super(parts.join(" "));
     this.name = "CliCommandError";
@@ -79,9 +111,22 @@ export class CliCommandError extends Error {
 
 /** Throw `CliCommandError` when `output` (cleaned router output for `cmd`) contains an error. */
 export function assertCliSuccess(cmd: string, output: string, context: CliErrorContext = {}): void {
-  const errorLine = findCliError(output);
+  // A cancelled update is what `clear update` is for.
+  const judged = cmd === "clear update" ? output.replace(/\bupdate(?: was)? (?:aborted|cancell?ed)\b/gi, "") : output;
+  const errorLine = findCliError(judged);
   if (errorLine !== null) {
     throw new CliCommandError(cmd, output, errorLine, context);
+  }
+}
+
+/** A write was sent, but the router's reply does not show whether it worked. */
+export class UnknownOutcomeError extends Error {
+  readonly command: string;
+
+  constructor(command: string, message: string, cause: unknown) {
+    super(message, { cause });
+    this.name = "UnknownOutcomeError";
+    this.command = command;
   }
 }
 

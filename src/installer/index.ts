@@ -38,7 +38,7 @@ import {
   runGrafanaStep,
   type GrafanaStepResult,
 } from "./steps/grafana.js";
-import { redactSecrets, runRouterStep } from "./steps/router.js";
+import { redactSecrets, runReadLoginStep, runRouterStep } from "./steps/router.js";
 import {
   backupCorruptInventory,
   detectExistingConfig,
@@ -474,6 +474,21 @@ export async function runInstaller(
       routerFirmware = routerResult.versionInfo?.firmware || undefined;
       routerHostname = routerResult.versionInfo?.hostname || undefined;
 
+      // Optional read-only login for reads; only offered once the admin login works.
+      const previousDevice = mode === "fresh_reset" ? undefined : existing.existingDevices[0];
+      const previousReadLogin =
+        previousDevice?.id === routerResult.device.id ? previousDevice.readOnlyLogin : undefined;
+      const readLogin = routerResult.verified
+        ? await runReadLoginStep(deps, routerResult.device, previousReadLogin)
+        : undefined;
+      if (readLogin) {
+        routerResult.device.readOnlyLogin = readLogin.login;
+        knownSecrets.push(readLogin.password);
+      } else if (!routerResult.verified && previousReadLogin) {
+        // Saved unverified: keep the read-only login that was already set up.
+        routerResult.device.readOnlyLogin = previousReadLogin;
+      }
+
       if (mode === "fresh_reset") {
         await runFreshReset(deps, existing, configRoot);
       }
@@ -526,7 +541,32 @@ export async function runInstaller(
         }
       } else if (routerResult.device.authMethod === "key") {
         envUpdates["ROUTER_PASS"] = null;
-        await forgetRouterPasswords(deps.secrets, [routerResult.device.id]);
+        await forgetRouterPasswords(deps.secrets, [routerResult.device.id], ["admin"]);
+      }
+      if (readLogin) {
+        const savedRead = await storeRouterPassword(
+          deps.secrets,
+          routerResult.device.id,
+          readLogin.password,
+          "read",
+        );
+        envUpdates["ROUTER_READ_PASS"] = savedRead.envValue;
+        if (savedRead.result.location === "keychain") {
+          recordChange(`Saved the read-only login password to the ${savedRead.result.label}`);
+          prompts.success(`Saved the read-only login password to the ${savedRead.result.label}`);
+          if (deps.env["ROUTER_READ_PASS"]) {
+            prompts.warn(
+              "ROUTER_READ_PASS is set in this shell and is used instead of the keychain copy. Remove it (unset ROUTER_READ_PASS) unless you want that.",
+            );
+          }
+        } else {
+          prompts.warn(
+            `No OS keychain available (${savedRead.result.reason}). Saved the read-only login password in the private 0600 ${envPath} instead.`,
+          );
+        }
+      } else if (!routerResult.device.readOnlyLogin) {
+        envUpdates["ROUTER_READ_PASS"] = null;
+        await forgetRouterPasswords(deps.secrets, [routerResult.device.id], ["read"]);
       }
       upsertEnvFile(envPath, envUpdates, platform);
       recordChange(`Saved router settings to ${envPath}`);

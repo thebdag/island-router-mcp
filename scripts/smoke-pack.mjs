@@ -4,13 +4,14 @@
  *
  * Packs the package with `npm pack`, installs the tarball into an isolated
  * temporary directory with `--omit=peer` (so optional `@google/adk` is absent),
- * and verifies all three published binaries:
+ * and verifies the published binaries:
  *   1. island-router-mcp (--version, --help)
  *   2. island-axi (--version, --help)
- *   3. island-mcp-server (MCP JSON-RPC initialize handshake over stdio)
+ *   3. island-agent (explains how to install the missing optional @google/adk)
+ *   4. island-mcp-server (MCP JSON-RPC initialize handshake over stdio)
  */
 
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -214,6 +215,18 @@ async function main() {
       "island-axi --help output missing expected usage text.",
     );
     console.log("PASS  island-axi (--version, --help)");
+
+    // Without the optional peer @google/adk, island-agent explains how to install it.
+    const agentBin = resolveInstalledBin(installDir, "island-agent");
+    const agentRun = spawnSync(process.execPath, [agentBin, "fleet-audit", "--demo-healthy"], {
+      cwd: installDir,
+      encoding: "utf8",
+    });
+    assert(
+      agentRun.status === 3 && agentRun.stderr.includes("npm install -g island-router-mcp @google/adk"),
+      `island-agent without @google/adk should exit 3 with install help; got ${String(agentRun.status)}: ${agentRun.stderr}`,
+    );
+    console.log("PASS  island-agent (explains the missing optional @google/adk)");
 
     const mcpBin = resolveInstalledBin(installDir, "island-mcp-server");
     await probeMcpInitialize(mcpBin, expectedVersion);

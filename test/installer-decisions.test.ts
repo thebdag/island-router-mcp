@@ -18,6 +18,7 @@ import { GRAFANA_PASSWORD_PENDING_KEY, runGrafanaStep } from "../src/installer/s
 import { extractHostKeyFingerprint, runRouterStep } from "../src/installer/steps/router.js";
 import { readComposeEnvValue, upsertEnvFile } from "../src/installer/steps/storage.js";
 import { verifyHostKey } from "../src/islandSsh.js";
+import { answerReadLoginPrompt, isReadLoginPrompt } from "./helpers/readLoginPrompt.js";
 
 const CANCEL = Symbol("cancel");
 const CAPS = { isColor: false, isUnicode: true, columns: 100 };
@@ -56,6 +57,11 @@ function scripted(answers: unknown[]): Harness {
     text: async (o) => next(o.validate),
     password: async (o) => next(o.validate),
     confirm: async (o) => {
+      if (isReadLoginPrompt(o.message)) {
+        const answer = answerReadLoginPrompt(answers, idx);
+        if (answer.consumed) idx += 1;
+        return answer.value;
+      }
       confirms.push({ message: o.message, initialValue: o.initialValue });
       return next();
     },

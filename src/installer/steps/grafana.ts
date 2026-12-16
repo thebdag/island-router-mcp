@@ -46,7 +46,8 @@ export interface GrafanaStepResult {
   url?: string;
   username?: string;
   observabilityDir?: string;
-  syslogConfigured?: boolean;
+  /** True when the router confirmed it, null when a push failed or was not confirmed, false without a push. */
+  syslogConfigured?: boolean | null;
   syslogTarget?: string;
   includeTrafficEtl?: boolean;
   customTopics?: string[];
@@ -502,7 +503,7 @@ export async function runGrafanaStep(
   }
 
   const syslogTarget = `${receiverIp}:${syslogPort} (${syslogProtocol}, level ${syslogLevel} - ${SYSLOG_LEVEL_NAMES[syslogLevel] ?? "info"})`;
-  let syslogConfigured = false;
+  let syslogConfigured: boolean | null = false;
 
   const pushLaterCommand = axiCommand(
     deps.serverEntrypoint,
@@ -541,19 +542,14 @@ export async function runGrafanaStep(
           },
           ctx.routerPassword,
         );
-        syslogConfigured = true;
-        if (res.verified_config?.server) {
-          syslogSpin.stop(
-            `Router syslog configured & saved (${res.verified_config.server}, level ${res.level})`,
-            "pass",
-          );
+        syslogConfigured = res.configured;
+        if (res.configured && res.verified) {
+          syslogSpin.stop(`Router syslog configured & saved (${res.server_ip}, level ${res.level})`, "pass");
         } else {
-          syslogSpin.stop(
-            "Router accepted the syslog settings and saved them, but `show syslog` did not list a server. Check it on the router with `show syslog`.",
-            "warn",
-          );
+          syslogSpin.stop(`Router syslog push: ${res.warning ?? "not confirmed. Check the router."}`, "warn");
         }
       } catch (err) {
+        syslogConfigured = null;
         const safeMsg = redactSecrets(err instanceof Error ? err.message : String(err), [
           ctx.routerPassword,
           grafanaPassword,

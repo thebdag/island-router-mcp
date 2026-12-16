@@ -33,15 +33,16 @@ island-router-mcp/
 │
 ├── src/
 │   ├── core/                 # ★ Shared action core (add capabilities here)
-│   │   ├── query.ts          # dispatchQuery + read handlers
+│   │   ├── query.ts          # dispatchQuery + read handlers (read-only login, checked reads)
+│   │   ├── reads.ts          # runRead/runReads: fail on router error replies (RouterReadError)
 │   │   ├── configure.ts      # dispatchConfigure + write handlers
 │   │   ├── fleet.ts          # Deterministic compliance, context-aware drift & remediation
 │   │   ├── firmware.ts       # Pre/post-upgrade snapshots, regression diff & runbooks
 │   │   ├── actionCatalog.ts  # MCP list/describe + param pick
 │   │   ├── cliErrors.ts      # Router error detection before write memory
-│   │   ├── audit.ts          # Write-attempt JSONL audit log (redacted)
+│   │   ├── audit.ts          # Write-attempt JSONL audit log (redacted; actor + router_user)
 │   │   ├── readOnly.ts       # ISLAND_READ_ONLY guard
-│   │   ├── session.ts        # withSession: per-router mutex + optional idle pool
+│   │   ├── session.ts        # withSession / withReadSession: per-router mutex + idle pool per login
 │   │   ├── routerLock.ts     # Cross-process per-router lock file (ROUTER_BUSY after 60 s)
 │   │   ├── validate.ts / syslog.ts / index.ts
 │   ├── server.ts             # MCP stdio entrypoint
@@ -62,12 +63,14 @@ island-router-mcp/
 │   │   ├── tools.ts          # Native ADK FunctionTools + SkillToolset over core
 │   │   ├── fleetAuditorAgent.ts     # Fleet drift & compliance workflow (0-token healthy path)
 │   │   ├── firmwareUpgradeAgent.ts  # Pre-flight snapshot + guarded upgrade workflow
-│   │   ├── cli.ts            # ADK workflow CLI runner (`npm run agent`)
+│   │   ├── cli.ts            # ADK workflow CLI runner (runAgentCli)
+│   │   ├── launcher.ts       # `island-agent` bin: explains a missing optional @google/adk
 │   │   └── index.ts
 │   └── parsers/              # Pure CLI → typed data
 │
 ├── scripts/                  # Zero-dependency CI/release helpers (invariants, pack smoke test, coverage, changelog)
 ├── test/                     # vitest (no live router required)
+│   ├── helpers/              # shared test helpers (installer prompt scripting)
 │   └── live/                 # opt-in read-only real-router suite (`npm run test:live`)
 ├── devices.example.json
 ├── devices.json              # gitignored

@@ -176,8 +176,12 @@ All write tools must:
 3. Issue config commands **directly at the global prompt** — do NOT use `configure terminal` or `end`.
 4. Call `write memory` after applying **configuration** changes. Exceptions: `update` / `clear_update` (firmware lifecycle, not running-config).
 5. Return verification output (e.g., `show ip dhcp-reservations` after adding a reservation; `show version` after `update`).
-6. Check every config command's output with `assertCliSuccess` (use the `ConfigStep` helper in `configure.ts`) so a router error stops the action **before** `write memory`. Never return `applied/configured/removed/deleted: true` after an error.
-7. Multi-step interface changes must leave interface context (`end`) in a `finally` block on failure.
+6. Check every config command's output with `assertCliSuccess` (use the `ConfigStep` helper in `configure.ts`) so a router error stops the action **before** `write memory`. Never return `applied/configured/removed/deleted: true` after an error. Never report success unless the router's own reply shows it, and never report failure for something that was saved. Use `saveChange` in `configure.ts`:
+   - The flag (`applied`, `removed`, ...) is `true` when the change is done, `false` when the router shows that it is not, and `null` when that is not confirmed. `verified` is the result of reading the change back. `warning` says what is wrong. The audit record is `unconfirmed` when there is a `warning` and the flag is not `true`.
+   - A reply that is neither an error nor in `HARMLESS_REPLY_PATTERNS` (`cliErrors.ts`) goes into `unexpected_replies`, and only a matching read-back can still make the flag `true`.
+   - A missing or unreliable reply is an error that says the state is unknown. A failure after `write memory` is not an error: the change is reported as saved, but not verified.
+   - After each write `runCommand` repeats `terminal length 0` to catch errors that come after the prompt. This is not proof that the write is over: a terminal may echo text that was typed ahead.
+7. Multi-step interface changes must leave interface context (`end`) on failure. If the session is out of step, close it instead: the router may be waiting for an answer.
 8. `dispatchConfigure` enforces `ISLAND_READ_ONLY` and writes the audit record; adapters pass `{ surface }` and may wrap with `auditWriteAttempt` to audit pre-dispatch failures (nested attempts log once). Any write that calls a `config*` function directly (the installer's syslog push) must do the same: `auditWriteAttempt` + `assertWritesAllowed`.
 
 ### Error Handling
@@ -210,11 +214,12 @@ All write tools must:
 2. **Always send `terminal length 0`** after connecting to disable the pager.
 3. **Always use `withSession()`** wrapper in tool handlers for cleanup guarantees.
 4. **Pager handling**: `runCommand()` auto-dismisses `--More--` prompts. If you add new pager strings, update `PAGER_PROMPTS` in `islandSsh.ts`.
-5. **Prompt detection**: Reads end as soon as the output's last line matches `PROMPT_LINE_RE` (`Router#`, `Router(vlan10)#`, after ANSI stripping), then a short settle window. The `waitMs` argument is only a silence fallback for unrecognized prompts; long-running writes that can pause mid-output (firmware `update`) pass `requirePrompt: true` so silence never counts as done. Every read also has a hard timeout and rejects at once if the channel closes or errors.
+5. **Prompt detection**: `openSession` learns the prompt exactly as drawn (a live fw 4.x router sends a bare `>`), and the echo of `terminal length 0` proves it. After that a read ends only when the last line is that prompt or its interface form and stays quiet for a moment; lines that merely look like a prompt are output. An unfamiliar prompt is accepted only after `interface <name>` or `hostname <name>` (and at login), only if it has a prompt's shape and shows that name or a `(context)`, and only if an empty line makes the router draw it again. Nothing is ever sent to any other unfinished line, because it may be a question: the read times out. A reply starts at its command's echo: text before it is late output of the previous command and fails with `SshLateOutputError`. `waitMs` is a silence fallback only for sessions not opened by `openSession`. Firmware `update` passes `requirePrompt: true` for a longer quiet window. Every read also has a hard timeout and an output cap (`MAX_OUTPUT_CHARS`), and rejects at once if the channel closes or errors; a session that timed out or hit the cap is `broken` and refuses further commands. A write over the cap is trimmed to its error lines and its end, never cut off.
 6. **Rate-limiting**: The router enforces strict SSH rate-limiting after failed authentication attempts. If connections start failing with auth errors, wait 60+ seconds before retrying.
 7. **Password quoting**: Router passwords may contain special characters (`!`, `@`, `^`, `&`). In `.env` files, wrap them in single quotes.
 8. **Serialization**: `withSession()` holds a per-router (host:port) mutex and then the cross-process lock file (`src/core/routerLock.ts`), so other Island programs wait too (60 s, then `RouterBusyError`). Never call `withSession()` for the same router from inside another `withSession()` callback (it would deadlock). Entrypoints name themselves with `configureRouterLock({ owner })`.
 9. **Session reuse**: only the MCP server enables the idle pool (`configureSessionPool`). A session that failed, was marked `broken`, or whose prompt probe shows interface context is closed, never reused.
+10. **Interrupting (Ctrl-C)**: only `show`/`ping` are ever interrupted: when their read is abandoned, or after `interruptAfterMs` for commands that run until stopped (`ping`). Never send Ctrl-C to a write (firmware `update` above all), or after a write on the same session when a read is abandoned.
 
 ## CLI Syntax Corrections
 
@@ -294,11 +299,15 @@ Keep `.agent/skills/island-axi/SKILL.md` and `skills/island-axi/SKILL.md` identi
 | `ROUTER_IP` | Fallback host (preferred) | `192.168.2.1` |
 | `ROUTER_HOST` | Fallback host (legacy alias) | `192.168.2.1` |
 | `ROUTER_KEY` | SSH private key content | — |
+| `ROUTER_READ_PASS` | Read-only login password (`loginRole: "read"`); never falls back to `ROUTER_PASS` | — |
+| `ROUTER_READ_USER` | Read-only login username for the env fallback device (turns it on) | `user` |
+| `ROUTER_READ_KEY` | Read-only login private key content (`authMethod: "key"`) | — |
 | `ROUTER_PORT` | Fallback port | `22` |
 | `ROUTER_USER` | Fallback username | `admin` |
 | `ISLAND_DEVICE_ID` | Fallback device ID | `island-default` |
 | `ISLAND_READ_ONLY` | `true`/`1` refuses every configure action before SSH (`src/core/readOnly.ts`) | off |
 | `ISLAND_AUDIT_LOG` | Append write-audit JSON lines to this file (confined via `resolveLocalPath`) | stderr |
+| `ISLAND_AUDIT_ACTOR` | Label stored as `actor.label` in audit records (trimmed, redacted, ≤ 64 chars) | — |
 | `ISLAND_SSH_POOL` | `off` disables MCP-server SSH session reuse | on (MCP server only) |
 | `ISLAND_LOCK_DIR` | Cross-process router lock directory (confined via `resolveLocalPath`) | `~/.island-router/locks` |
 | `ISLAND_LIVE_TEST` / `ISLAND_LIVE_DEVICE` | `1` enables the read-only live suite (`npm run test:live`); device id to test | off / first device |
@@ -311,6 +320,7 @@ Edit **`src/allowedCommands.ts` only** (MCP `command` + AXI `show`):
 
 1. Only read-only `show` commands — never `clear`, `write`, `reload`, etc.
 2. Prefix matching: `"show log"` also permits `"show log kernel"`, etc.
+   Qualifiers are checked too: `show log clear` (erases the log) and tail mode (`show history wait`, `show log wait`, `show log end`, `show speedtest wait`) are refused, so is a quote inside a word (`"x"clear`), `show history` with no `begin` gets `begin 10m`, and `end` alone is refused. A new command with a qualifier that changes the router or never ends needs an entry in `CHECKED_COMMANDS`.
 3. See `.agent/skills/island-router-cli/SKILL.md` for available show subcommands.
 
 ### Discovered Capabilities Not Yet Exposed as Actions

@@ -54,6 +54,7 @@ vi.mock("../src/core/configure.js", () => ({
 
 vi.mock("../src/core/session.js", () => ({
   withSession: (...args: unknown[]) => mockCoreWithSession(...args),
+  withReadSession: (...args: unknown[]) => mockCoreWithSession(...args),
 }));
 
 import { auditCommand, firmwareSnapshotCommand } from "../src/cli/commands/audit.js";

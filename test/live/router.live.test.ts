@@ -6,7 +6,9 @@
  *   ISLAND_LIVE_TEST=1 npm run test:live
  *
  * Uses devices.json (ISLAND_LIVE_DEVICE picks a device id; default the first) and
- * the router password the normal way (OS keychain or ROUTER_PASS). This is the one
+ * the router password the normal way (OS keychain or ROUTER_PASS). When the device has a
+ * `readOnlyLogin`, reads run as that login and the suite lists which allowed `show`
+ * commands it may not run (command names only). This is the one
  * test suite that reads the real keychain. Nothing on the router is changed:
  * ISLAND_READ_ONLY is forced on and only `show` commands are sent. Assertions never
  * print router output, so a failure can't leak config or secrets into the log.
@@ -16,6 +18,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { ALLOWED_SHOW_COMMANDS } from "../../src/allowedCommands.js";
 import {
   closeAllSessions,
   configureRouterLock,
@@ -23,6 +26,9 @@ import {
   dispatchConfigure,
   dispatchQuery,
   ReadOnlyModeError,
+  RouterReadError,
+  runRead,
+  withReadSession,
   withSession,
   type QueryAction,
 } from "../../src/core/index.js";
@@ -142,11 +148,57 @@ describe.skipIf(!LIVE)("live Island Router (read-only)", () => {
     }
 
     it("reuses one pooled SSH session across calls", async () => {
+      closeAllSessions();
       const first = await withSession(device, async (s) => s);
       const second = await withSession(device, async (s) => s);
       expect(second === first).toBe(true);
       expect(pooledSessionCount()).toBe(1);
     });
+  });
+
+  describe("read-only login (when devices.json sets readOnlyLogin)", () => {
+    it("logs in as the read-only login and reads", async (ctx) => {
+      if (!device.readOnlyLogin) ctx.skip();
+      const out = await withReadSession(device, async (s) => {
+        expect(s.loginRole).toBe("read");
+        return runRead(s, "show version", 3_000);
+      });
+      expect(out.length > 0).toBe(true);
+    });
+
+    it("lists allowed show commands the read-only login may not run", async (ctx) => {
+      if (!device.readOnlyLogin) ctx.skip();
+      const refused: string[] = [];
+      await withReadSession(device, async (s) => {
+        for (const cmd of ALLOWED_SHOW_COMMANDS) {
+          try {
+            await runRead(s, cmd, 3_000, 40);
+          } catch (err) {
+            if (!(err instanceof RouterReadError)) throw err;
+            refused.push(cmd);
+          }
+        }
+      });
+      // Some commands fail for every login (missing arguments); keep only those admin can run.
+      const adminOnly: string[] = [];
+      await withSession(device, async (s) => {
+        for (const cmd of refused) {
+          try {
+            await runRead(s, cmd, 3_000, 40);
+            adminOnly.push(cmd);
+          } catch (err) {
+            if (!(err instanceof RouterReadError)) throw err;
+          }
+        }
+      });
+      // Command names only: never router output.
+      console.info(
+        adminOnly.length === 0
+          ? "read-only login ran every allowed show command admin can run"
+          : `read-only login was refused (admin allowed): ${adminOnly.join(", ")}`,
+      );
+      expect(adminOnly.includes("show version")).toBe(false);
+    }, 600_000);
   });
 
   describe("locking", () => {

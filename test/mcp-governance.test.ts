@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -66,6 +67,7 @@ beforeEach(() => {
   configureAuditSink((line) => auditLines.push(line));
   mockOpenSession.mockResolvedValue({ closed: false } as unknown as ShellSession);
   mockRunCommand.mockImplementation(async (_s: unknown, cmd: string) =>
+    cmd === "show running-config" ? "hostname lab\nled level 40" :
     cmd === "write memory" ? "Configuration saved" : "",
   );
 });
@@ -236,19 +238,61 @@ describe("audit log", () => {
     }
     const [ok, failed] = auditRecords();
     expect(Object.keys(ok!).sort()).toEqual(
-      ["action", "device_id", "duration_ms", "params", "status", "surface", "timestamp"].sort(),
+      [
+        "action",
+        "actor",
+        "device_id",
+        "duration_ms",
+        "params",
+        "router_user",
+        "status",
+        "surface",
+        "timestamp",
+      ].sort(),
     );
     expect(ok).toMatchObject({
       surface: "mcp",
       device_id: "edge-1",
+      router_user: DEV.username,
       action: "set_hostname",
       params: { hostname: "lab" },
       status: "ok",
     });
+    // Who asked: this machine's user and the MCP client's self-reported name.
+    expect(ok!.actor).toMatchObject({
+      machine: os.hostname(),
+      pid: process.pid,
+      client: "test-client/1.0.0",
+      label: null,
+    });
+    expect(ok!.actor.os_user === null || typeof ok!.actor.os_user === "string").toBe(true);
+    // The device lookup failed, so no router login was used.
+    expect(failed).toMatchObject({ router_user: null, actor: { client: "test-client/1.0.0" } });
     expect(Number.isNaN(Date.parse(ok!.timestamp))).toBe(false);
     expect(typeof ok!.duration_ms).toBe("number");
     expect(failed).toMatchObject({ device_id: "missing", status: "error" });
     expect(failed!.error).toContain("Unknown device_id");
+  });
+
+  it("labels records with ISLAND_AUDIT_ACTOR (trimmed, redacted, bounded)", async () => {
+    vi.stubEnv("ISLAND_AUDIT_ACTOR", "  nightly-cron\n" + "x".repeat(200));
+    await auditWriteAttempt({ surface: "axi", action: "set_led" }, async () => "ok");
+    const [record] = auditRecords();
+    expect(record!.actor.label!.startsWith("nightly-cron ")).toBe(true);
+    expect(record!.actor.label!.length).toBeLessThanOrEqual(64);
+    expect(record!.actor.client).toBeNull();
+  });
+
+  it.each([
+    ["a change that was not confirmed", { applied: null, warning: "Not confirmed" }, "unconfirmed"],
+    ["a removal the router still shows", { removed: false, warning: "still listed" }, "unconfirmed"],
+    ["a saved change that cannot be read back", { configured: true, verified: null, warning: "not verified" }, "ok"],
+    ["an update with nothing to install", { updated: false }, "ok"],
+  ])("records the outcome of %s", async (_name, result, status) => {
+    await auditWriteAttempt({ surface: "axi", action: "set_led" }, async () => result);
+    const [record] = auditRecords();
+    expect(record!.status).toBe(status);
+    expect(record!.warning).toBe((result as { warning?: string }).warning);
   });
 
   it("audits island-axi writes (ok, and denied without --confirm)", async () => {

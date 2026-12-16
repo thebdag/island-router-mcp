@@ -6,6 +6,8 @@
  *   time, so concurrent writes can never interleave or race on `write memory`.
  * - Cross-process lock (`routerLock.ts`): other Island Router programs on this
  *   machine wait for the same router too (up to 60 s, then `RouterBusyError`).
+ * - Reads (`withReadSession`) connect with the device's read-only login when it
+ *   has one, so the router itself refuses changes on those connections.
  * - Optional idle session pool (off by default; the long-running MCP server turns
  *   it on). A session is reused only when its last use succeeded, it is still
  *   open, and a probe shows it back at the global prompt. Anything else is closed.
@@ -116,6 +118,7 @@ function deviceIdentity(device: DeviceConfig): string {
     device.authMethod,
     device.privateKeyPath ?? null,
     device.hostKeyFingerprint ?? null,
+    device.loginRole ?? "admin",
   ]);
 }
 
@@ -151,8 +154,8 @@ async function reusePooled(key: string, identity: string): Promise<ShellSession 
   }
   try {
     const prompt = await probeSession(session);
-    if (isSubContextPrompt(prompt)) {
-      // Left in interface context: never hand that to the next caller.
+    if (isSubContextPrompt(prompt) || (session.prompt && prompt !== session.prompt.trim())) {
+      // Left in interface context (or renamed since): never hand that to the next caller.
       closeSession(session);
       return undefined;
     }
@@ -181,9 +184,11 @@ export async function withSession<T>(
   return withDeviceLock(key, () => withRouterLock(key, async () => {
     const usePool = poolSettings.enabled && password === undefined;
     const identity = deviceIdentity(device);
+    // One idle session per login: a read-only session is never handed to a write.
+    const poolKey = `${key}#${device.loginRole ?? "admin"}`;
 
     const session =
-      (usePool ? await reusePooled(key, identity) : undefined) ??
+      (usePool ? await reusePooled(poolKey, identity) : undefined) ??
       (await openSession(device, password));
 
     let succeeded = false;
@@ -199,10 +204,40 @@ export async function withSession<T>(
         isSessionOpen(session) &&
         !session.broken;
       if (keep) {
-        returnToPool(key, identity, session);
+        returnToPool(poolKey, identity, session);
       } else {
         closeSession(session);
       }
     }
   }));
+}
+
+// ─── Read-only login ─────────────────────────────────────────────────────────
+
+/**
+ * The connection settings reads use: the device's read-only login when it has
+ * one (password from `router:<id>:read` / ROUTER_READ_PASS), else the device as is.
+ */
+export function readLoginDevice(device: DeviceConfig): DeviceConfig {
+  const login = device.readOnlyLogin;
+  if (!login) return device;
+  return {
+    id: device.id,
+    host: device.host,
+    port: device.port,
+    hostKeyFingerprint: device.hostKeyFingerprint,
+    description: device.description,
+    username: login.username,
+    authMethod: login.authMethod,
+    privateKeyPath: login.privateKeyPath,
+    loginRole: "read",
+  };
+}
+
+/** `withSession` for read-only work: uses the read-only login when configured. */
+export function withReadSession<T>(
+  device: DeviceConfig,
+  fn: (session: ShellSession) => Promise<T>,
+): Promise<T> {
+  return withSession(readLoginDevice(device), fn);
 }

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createInventoryLoader,
+  defaultDeviceFromEnv,
   DeviceInventorySchema,
   getDefaultConfigRoot,
   getDeviceOrThrow,
@@ -115,6 +116,29 @@ function inventoryError(fn: () => unknown): InventoryError {
   }
   throw new Error("expected InventoryError");
 }
+
+describe("read-only login settings", () => {
+  const base = { id: "r1", host: "192.0.2.1", port: 22, username: "admin", authMethod: "password" };
+
+  it("accepts readOnlyLogin with defaults and rejects bad shapes", () => {
+    const [dev] = DeviceInventorySchema.parse([{ ...base, readOnlyLogin: {} }]);
+    expect(dev?.readOnlyLogin).toEqual({ username: "user", authMethod: "password" });
+    expect(DeviceInventorySchema.safeParse([{ ...base, readOnlyLogin: "user" }]).success).toBe(false);
+    expect(DeviceInventorySchema.safeParse([{ ...base, readOnlyLogin: { username: "a b" } }]).success).toBe(
+      false,
+    );
+    expect(DeviceInventorySchema.parse([base])[0]?.readOnlyLogin).toBeUndefined();
+  });
+
+  it("turns on the read-only login for the env device only when asked", () => {
+    expect(defaultDeviceFromEnv({}).readOnlyLogin).toBeUndefined();
+    expect(defaultDeviceFromEnv({ ROUTER_READ_PASS: "x" }).readOnlyLogin).toEqual({
+      username: "user",
+      authMethod: "password",
+    });
+    expect(defaultDeviceFromEnv({ ROUTER_READ_USER: "viewer" }).readOnlyLogin?.username).toBe("viewer");
+  });
+});
 
 describe("strict inventory validation", () => {
   it("falls back to the env device only when the file does not exist", () => {

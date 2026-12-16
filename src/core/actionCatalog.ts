@@ -100,7 +100,7 @@ const QUERY_SPECS: ActionSpec[] = [
   makeSpec(
     "history",
     "query",
-    "Event history JSON for a time range",
+    "First event per device (MAC) in a time range, as JSON lines. For every event use command: show history begin 10m format json",
     [
       {
         name: "time",

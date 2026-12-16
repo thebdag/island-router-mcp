@@ -102,12 +102,13 @@ function parsePacketCount(
   tokens: string[],
   label: "received" | "sent" | "transmitted",
 ): number | undefined {
-  for (let index = 0; index < tokens.length - 2; index++) {
+  for (let index = 0; index < tokens.length - 1; index++) {
     const count = tokens[index];
+    // "5 packets received", or just "5 received"
+    const hasUnit = tokens[index + 1] === "packet" || tokens[index + 1] === "packets";
     if (
       /^\d+$/.test(count ?? "") &&
-      (tokens[index + 1] === "packet" || tokens[index + 1] === "packets") &&
-      tokens[index + 2]?.toLowerCase() === label
+      tokens[index + (hasUnit ? 2 : 1)]?.toLowerCase() === label
     ) {
       return Number.parseInt(count!, 10);
     }
@@ -150,6 +151,8 @@ function parseRtt(line: string): [number, number, number] | undefined {
  *   --- 8.8.8.8 ping statistics ---
  *   5 packets transmitted, 5 packets received, 0% packet loss
  *   round-trip min/avg/max = 3.123/3.456/3.789 ms
+ *
+ * A ping stopped with Ctrl-C may echo `^C` before the statistics.
  */
 export function parsePing(raw: string): PingResult {
   const result: PingResult = {
@@ -165,7 +168,7 @@ export function parsePing(raw: string): PingResult {
     raw,
   };
 
-  const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
+  const lines = raw.split("\n").map((l) => l.trim().replace(/^\^C/, "")).filter(Boolean);
 
   for (const line of lines) {
     // Target from first PING line

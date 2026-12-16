@@ -4,9 +4,10 @@
  * REQ-011, REQ-012, REQ-ERR-002).
  */
 
+import { readLoginDevice } from "../../core/session.js";
 import { validateIp, validateSafe } from "../../core/validate.js";
 import { readRouterPassword } from "../../credentialStore.js";
-import type { DeviceConfig } from "../../islandSsh.js";
+import type { DeviceConfig, ReadOnlyLogin } from "../../islandSsh.js";
 import type { VersionInfo } from "../../parsers/system.js";
 import { PathAccessError, resolveLocalPath } from "../../safePath.js";
 import { axiCommand } from "../axiCommand.js";
@@ -468,6 +469,110 @@ export async function runRouterStep(
           password,
           verified: false,
         };
+      }
+    }
+  }
+}
+
+export interface ReadLoginStepResult {
+  login: ReadOnlyLogin;
+  password: string;
+}
+
+const READ_LOGIN_DEFAULT_USER = "user";
+
+/**
+ * Optionally add the router's read-only login (Island's `user` account) for reads.
+ * Reads then run as an account that cannot change the router; writes keep the admin login.
+ * Returns undefined when the operator skips it (reads stay on the admin login).
+ */
+export async function runReadLoginStep(
+  deps: InstallerDeps,
+  device: DeviceConfig,
+  existing?: ReadOnlyLogin,
+): Promise<ReadLoginStepResult | undefined> {
+  const { prompts, router } = deps;
+  const wanted = unwrapPrompt(
+    prompts,
+    await prompts.confirm({
+      message:
+        "Use the router's read-only login for reads? Recommended: AI reads then run as an account that cannot change the router. Island's read-only account is 'user'; set its password first as admin with: password user <new-password>",
+      initialValue: existing !== undefined,
+    }),
+  );
+  if (!wanted) return undefined;
+
+  let defaultUser = existing?.username ?? READ_LOGIN_DEFAULT_USER;
+  let lastAuthFailureAt: number | undefined;
+
+  while (true) {
+    const username = unwrapPrompt(
+      prompts,
+      await prompts.text({
+        message: "Read-only SSH username",
+        placeholder: defaultUser,
+        defaultValue: defaultUser,
+        initialValue: defaultUser,
+        validate: validateUsernameInput,
+      }),
+    ).trim();
+    defaultUser = username;
+
+    const saved = existing ? (await readRouterPassword(deps.secrets, device.id, "read")).password : undefined;
+    const entered = unwrapPrompt(
+      prompts,
+      await prompts.password({
+        message: saved
+          ? "Read-only login password (input hidden; leave blank to keep the saved one)"
+          : "Read-only login password (input hidden)",
+        validate: (val) => (val.length === 0 && !saved ? "Password cannot be empty" : undefined),
+      }),
+    );
+    const password = entered.length > 0 ? entered : (saved ?? "");
+    const login: ReadOnlyLogin = { username, authMethod: "password" };
+    const readDevice = readLoginDevice({ ...device, readOnlyLogin: login });
+
+    while (true) {
+      if (lastAuthFailureAt !== undefined) {
+        const remaining = LOGIN_COOLDOWN_MS - (deps.now().getTime() - lastAuthFailureAt);
+        if (remaining > 0) {
+          const wait = prompts.spinner();
+          wait.start(`Waiting ${Math.ceil(remaining / 1000)} s for the router's login cooldown...`);
+          await deps.sleep(remaining);
+          wait.stop("Login cooldown finished", "pass");
+        }
+      }
+
+      const spin = prompts.spinner();
+      spin.start(`Checking the read-only login '${username}' (show version)...`);
+      try {
+        await router.testConnection(readDevice, password);
+        spin.stop(`Read-only login '${username}' works`, "pass");
+        return { login, password };
+      } catch (err) {
+        const safeMessage = redactSecrets(err instanceof Error ? err.message : String(err), [password]);
+        spin.stop(`Read-only login check failed: ${safeMessage}`, "fail");
+        const authFailed = classifySshFailure(safeMessage, "password") === "auth";
+        if (authFailed) {
+          lastAuthFailureAt = deps.now().getTime();
+          prompts.warn(
+            `The router refused '${username}'. Check its password was set as admin (password user <new-password>). Island Router waits 60 seconds after a failed login.`,
+          );
+        }
+        const action = unwrapPrompt(
+          prompts,
+          await prompts.select<"retry" | "reenter" | "skip">({
+            message: "How would you like to proceed?",
+            initialValue: authFailed ? "reenter" : "retry",
+            options: [
+              { value: "retry", label: "Retry" },
+              { value: "reenter", label: "Re-enter the read-only username or password" },
+              { value: "skip", label: "Skip", hint: "Reads keep using the admin login" },
+            ],
+          }),
+        );
+        if (action === "skip") return undefined;
+        if (action === "reenter") break;
       }
     }
   }

@@ -6,16 +6,17 @@
  * Upgrade workflow (`src/agents/firmwareUpgradeAgent.ts`).
  */
 
-import { runCommands, type DeviceConfig } from "../islandSsh.js";
+import type { DeviceConfig } from "../islandSsh.js";
 import { parseDhcpReservationsCsv, type DhcpReservation } from "../parsers/dhcp.js";
 import { parseInterfaceSummary, type InterfaceSummary } from "../parsers/interfaces.js";
-import { parseNtpConfig, parseNtpStatus, type NtpConfig, type NtpStatus } from "../parsers/ntp.js";
+import { parseNtpStatus, resolveNtpConfig, type NtpConfig, type NtpStatus } from "../parsers/ntp.js";
 import { parseNeighbors, parseRoutes, type Neighbor, type Route } from "../parsers/routes.js";
 import { parseVersion, type VersionInfo } from "../parsers/system.js";
 import { parseVpnPeers, type VpnPeer, type VpnSummary } from "../parsers/vpn.js";
 import { computeConfigDrift, extractVpnPeers, type ConfigDriftResult } from "./fleet.js";
 import type { QueryParams } from "./query.js";
-import { withSession } from "./session.js";
+import { runReads } from "./reads.js";
+import { withReadSession } from "./session.js";
 
 export interface FirmwareDeviceSnapshot {
   captured_at: string;
@@ -63,7 +64,7 @@ export interface DeterministicUpgradeRunbook {
 
 /**
  * Capture the complete pre-upgrade or post-upgrade device snapshot.
- * - When `queryFn` is omitted, batches all 8 CLI commands inside a SINGLE SSH session (`withSession`).
+ * - When `queryFn` is omitted, batches all 8 CLI commands inside a SINGLE SSH session (`withReadSession`).
  * - When `queryFn` is provided (e.g. unit tests), delegates to `queryFn`.
  */
 export async function captureFirmwareSnapshot(
@@ -71,8 +72,8 @@ export async function captureFirmwareSnapshot(
   queryFn?: (dev: DeviceConfig, params: QueryParams) => Promise<unknown>,
 ): Promise<FirmwareDeviceSnapshot> {
   if (!queryFn) {
-    const raw = await withSession(dev, (session) =>
-      runCommands(session, [
+    const raw = await withReadSession(dev, (session) =>
+      runReads(session, [
         { cmd: "show version", waitMs: 2000 },
         { cmd: "show interface summary", waitMs: 2000 },
         { cmd: "show ip routes", waitMs: 2000 },
@@ -99,7 +100,7 @@ export async function captureFirmwareSnapshot(
       dhcp_reservations: parseDhcpReservationsCsv(
         raw["show ip dhcp-reservations csv"] ?? "",
       ),
-      ntp_config: parseNtpConfig(raw["show ntp"] ?? ""),
+      ntp_config: resolveNtpConfig(raw["show ntp"] ?? "", raw["show running-config"] ?? ""),
       ntp_status: parseNtpStatus(raw["show ntp status"] ?? ""),
     };
   }

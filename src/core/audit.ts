@@ -8,24 +8,46 @@
  *
  * Params are redacted before logging: secret-looking keys, URL credentials and
  * secret query parameters never reach the log.
+ *
+ * Each record says who asked: the OS user and machine running the program, its
+ * pid, the MCP client that called (as the client names itself), an optional
+ * `ISLAND_AUDIT_ACTOR` label (e.g. a cron job), and the router login used.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
+import os from "node:os";
 import { resolveLocalPath } from "../safePath.js";
 
 export type AuditSurface = "mcp" | "axi" | "agent" | "installer" | "core";
-export type AuditStatus = "ok" | "error" | "denied";
+/** `unconfirmed`: the commands ran without an error, but the result does not show the change as done. */
+export type AuditStatus = "ok" | "unconfirmed" | "error" | "denied";
+
+/** Who made the attempt. `client` and `label` are self-reported, not authenticated. */
+export interface AuditActor {
+  os_user: string | null;
+  machine: string;
+  pid: number;
+  /** MCP client name/version as the client reported it, e.g. `claude-code/2.1.0`. */
+  client: string | null;
+  /** `ISLAND_AUDIT_ACTOR`, e.g. `nightly-cron`. */
+  label: string | null;
+}
 
 export interface AuditRecord {
   timestamp: string;
   surface: AuditSurface;
+  actor: AuditActor;
   device_id: string | null;
+  /** Router login the write used (e.g. `admin`). */
+  router_user: string | null;
   action: string;
   params: Record<string, unknown>;
   status: AuditStatus;
   duration_ms: number;
   error?: string;
+  /** What to check on the router: always set when `unconfirmed`, and when an `ok` change could not be read back. */
+  warning?: string;
 }
 
 export interface AuditAttempt {
@@ -33,6 +55,10 @@ export interface AuditAttempt {
   deviceId?: string | null;
   action: string;
   params?: unknown;
+  /** Calling client, e.g. the MCP client's reported name/version. */
+  client?: string | null;
+  /** Router login used for the write. */
+  routerUser?: string | null;
 }
 
 /** Where audit lines go. Tests may replace it with `configureAuditSink`. */
@@ -227,6 +253,46 @@ export function writeAuditRecord(record: AuditRecord): void {
 const deniedErrors = new WeakSet<object>();
 const activeAttempt = new AsyncLocalStorage<AuditAttempt>();
 
+const MAX_LABEL_LENGTH = 64;
+
+function osUser(): string | null {
+  try {
+    return os.userInfo().username || null;
+  } catch {
+    // No passwd entry (some containers): fall back to the environment.
+    return process.env["USER"] ?? process.env["USERNAME"] ?? null;
+  }
+}
+
+function shortLabel(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  return redactString(trimmed).slice(0, MAX_LABEL_LENGTH);
+}
+
+/** Who is running this attempt (OS user, machine, pid, client, label). */
+export function describeActor(client?: string | null): AuditActor {
+  return {
+    os_user: osUser(),
+    machine: os.hostname(),
+    pid: process.pid,
+    client: shortLabel(client),
+    label: shortLabel(process.env["ISLAND_AUDIT_ACTOR"]),
+  };
+}
+
+/**
+ * Fill in details of the write being audited right now (inner layers learn the
+ * device and router login after the adapter opened the attempt). Never overwrites.
+ */
+export function annotateAuditAttempt(fields: Pick<AuditAttempt, "deviceId" | "routerUser" | "client">): void {
+  const active = activeAttempt.getStore();
+  if (!active) return;
+  if (active.deviceId == null && fields.deviceId != null) active.deviceId = fields.deviceId;
+  if (active.routerUser == null && fields.routerUser != null) active.routerUser = fields.routerUser;
+  if (active.client == null && fields.client != null) active.client = fields.client;
+}
+
 /** The configure action being audited right now (e.g. `update`), or undefined outside a write. */
 export function currentAuditAction(): string | undefined {
   return activeAttempt.getStore()?.action;
@@ -248,8 +314,20 @@ function errorMessage(err: unknown): string {
   return redacted.length > MAX_ERROR_LENGTH ? `${redacted.slice(0, MAX_ERROR_LENGTH)}…` : redacted;
 }
 
+/** The result field that says whether a write action is done; see `saveChange` in configure.ts. */
+const DONE_FLAGS = ["applied", "configured", "removed", "deleted", "updated", "cleared"] as const;
+
+/** Status of a write that did not throw: with a warning, it counts as `ok` only if a flag says done. */
+function outcomeOf(result: unknown): { status: AuditStatus; warning?: string } {
+  const fields = (typeof result === "object" && result !== null ? result : {}) as Record<string, unknown>;
+  const { warning } = fields;
+  if (typeof warning !== "string") return { status: "ok" };
+  const done = DONE_FLAGS.some((flag) => fields[flag] === true);
+  return { status: done ? "ok" : "unconfirmed", warning: errorMessage(warning) };
+}
+
 /**
- * Run one write attempt and audit its outcome (ok / error / denied).
+ * Run one write attempt and audit its outcome (ok / unconfirmed / error / denied).
  * Nested calls (an adapter wrapping `dispatchConfigure`) are recorded once, by
  * the outermost attempt. `attempt` is read when the record is written, so the
  * caller may fill in `deviceId` / `params` once it has resolved them.
@@ -263,25 +341,28 @@ export async function auditWriteAttempt<T>(
   }
 
   const started = Date.now();
-  const record = (status: AuditStatus, err?: unknown): void => {
+  const record = (status: AuditStatus, details: Pick<AuditRecord, "error" | "warning"> = {}): void => {
     writeAuditRecord({
       timestamp: new Date().toISOString(),
       surface: attempt.surface,
+      actor: describeActor(attempt.client),
       device_id: attempt.deviceId ?? null,
+      router_user: attempt.routerUser ?? null,
       action: attempt.action,
       params: redactParams(attempt.params),
       status,
       duration_ms: Date.now() - started,
-      ...(err === undefined ? {} : { error: errorMessage(err) }),
+      ...details,
     });
   };
 
   try {
     const result = await activeAttempt.run(attempt, fn);
-    record("ok");
+    const { status, ...details } = outcomeOf(result);
+    record(status, details);
     return result;
   } catch (err) {
-    record(isDenied(err) ? "denied" : "error", err);
+    record(isDenied(err) ? "denied" : "error", { error: errorMessage(err) });
     throw err;
   }
 }

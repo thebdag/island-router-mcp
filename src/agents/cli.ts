@@ -2,9 +2,13 @@
 /**
  * CLI runner for Island Router ADK workflows (`@google/adk`).
  *
- * Usage:
- *   node build/agents/cli.js fleet-audit [--demo-healthy | --demo-drift | --live] [--baseline-file <path>]
- *   node build/agents/cli.js firmware-preflight [--demo | --live] [--device <id>]
+ * Usage (npm: the `island-agent` command; checkout: `npm run agent -- <args>`):
+ *   island-agent fleet-audit [--demo-healthy | --demo-drift | --live] [--baseline-file <path>] [--use-llm]
+ *   island-agent firmware-preflight [--demo | --live] [--device <id>] [--use-llm]
+ *
+ * Planning is local unless `--use-llm` is given; an API key in the environment never turns it on.
+ *
+ * Needs the optional peer dependency `@google/adk`; `launcher.ts` explains how to install it.
  */
 
 import fs from "node:fs";
@@ -30,11 +34,17 @@ import {
   diffFirmwareSnapshots,
   type FirmwareDeviceSnapshot,
 } from "./firmwareUpgradeAgent.js";
+import {
+  DEFAULT_LLM_MODEL,
+  hasLlmCredentials,
+  type AgentToolDependencies,
+} from "./tools.js";
 
 const USAGE_TEXT = `island-adk — Google ADK Workflow Runner for Island Router
 
 USAGE
-  node build/agents/cli.js <subcommand> [flags]
+  island-agent <subcommand> [flags]
+  (from a source checkout: npm run agent -- <subcommand> [flags])
 
 SUBCOMMANDS
   fleet-audit          Audit fleet compliance, golden baseline drift, and remediation steps
@@ -47,7 +57,19 @@ FLAGS
   --live               Run against real devices from devices.json / env
   --device <id>        Target device ID for firmware-preflight
   --baseline-file <p>  Golden baseline config file for live fleet-audit
+  --use-llm            Plan with Google's Gemini API instead of locally (see PRIVACY)
   --help, -h           Print this help message
+
+PRIVACY
+  By default planning runs on this computer and no router data goes to a model,
+  even when a Gemini API key is set.
+  --use-llm sends router data to Google's Gemini API (model ${DEFAULT_LLM_MODEL}):
+    fleet-audit          the audit report with config drift lines, when a router fails a check
+    firmware-preflight   the full snapshot: running-config, interfaces, routes, neighbors,
+                         VPN peers, DHCP reservations, NTP
+  The model can also run any read-only query (logs, config, ...) and receives the result.
+  Nothing is redacted. It cannot change a router from this command.
+  --use-llm needs GOOGLE_GENAI_API_KEY, GOOGLE_API_KEY or GEMINI_API_KEY in the environment.
 `;
 
 /** RFC 5737 TEST-NET-1 / TEST-NET-2 demo devices for offline verification. */
@@ -283,6 +305,7 @@ const VALID_FLAGS = new Set([
   "--live",
   "--device",
   "--baseline-file",
+  "--use-llm",
   "--help",
   "-h",
 ]);
@@ -294,6 +317,7 @@ interface ParsedCliArgs {
   help: boolean;
   live: boolean;
   demoDrift: boolean;
+  useLlm: boolean;
   deviceId?: string;
   baselineFile?: string;
 }
@@ -333,6 +357,7 @@ function applyParsedFlag(
   if (flagName === "--live") state.live = true;
   if (flagName === "--demo-drift") state.demoDrift = true;
   if (flagName === "--demo-healthy") state.demoDrift = false;
+  if (flagName === "--use-llm") state.useLlm = true;
   if (flagName === "--device") state.deviceId = value;
   if (flagName === "--baseline-file") state.baselineFile = value;
 }
@@ -343,6 +368,7 @@ function parseCliArgs(argv: string[]): ParsedCliArgs {
     help: false,
     live: false,
     demoDrift: false,
+    useLlm: false,
   };
   let subcommandSeen = false;
 
@@ -367,6 +393,10 @@ function parseCliArgs(argv: string[]): ParsedCliArgs {
       if (consumedNext) i += 1;
       applyParsedFlag(state, flagName, value);
     } else {
+      // `--use-llm=false` must not read as `--use-llm`.
+      if (inlineValue !== undefined) {
+        throw new Error(`Flag '${flagName}' does not take a value`);
+      }
       applyParsedFlag(state, flagName);
     }
   }
@@ -436,6 +466,7 @@ function collectEventDetails(
 
 async function runFleetAuditSubcommand(
   parsed: ParsedCliArgs,
+  deps: AgentCliDependencies,
 ): Promise<Record<string, unknown>> {
   let goldenBaselines: Record<string, string> | undefined = parsed.live
     ? undefined
@@ -450,9 +481,10 @@ async function runFleetAuditSubcommand(
 
   const policy: FleetCompliancePolicy = { goldenBaselines };
   const workflow = createFleetAuditWorkflow({
-    loadDevicesFn: parsed.live ? undefined : () => DEMO_DEVICES,
-    queryFn: parsed.live ? undefined : createDemoQueryFn(parsed.demoDrift),
+    loadDevicesFn: parsed.live ? deps.loadDevicesFn : () => DEMO_DEVICES,
+    queryFn: parsed.live ? deps.queryFn : createDemoQueryFn(parsed.demoDrift),
     policy,
+    model: parsed.useLlm ? DEFAULT_LLM_MODEL : undefined,
   });
 
   const runner = new InMemoryRunner({
@@ -468,11 +500,13 @@ async function runFleetAuditSubcommand(
 
 async function runFirmwarePreflightSubcommand(
   parsed: ParsedCliArgs,
+  deps: AgentCliDependencies,
 ): Promise<Record<string, unknown>> {
   const workflow = createFirmwareUpgradeWorkflow({
     deviceId: parsed.deviceId,
-    loadDevicesFn: parsed.live ? undefined : () => DEMO_DEVICES,
-    queryFn: parsed.live ? undefined : createDemoQueryFn(false),
+    loadDevicesFn: parsed.live ? deps.loadDevicesFn : () => DEMO_DEVICES,
+    queryFn: parsed.live ? deps.queryFn : createDemoQueryFn(false),
+    model: parsed.useLlm ? DEFAULT_LLM_MODEL : undefined,
   });
   const runner = new InMemoryRunner({
     agent: workflow,
@@ -495,13 +529,20 @@ async function runFirmwarePreflightSubcommand(
   return payload;
 }
 
-async function main(): Promise<void> {
+/** Overrides for `--live` runs, so tests never reach a router. */
+export type AgentCliDependencies = Pick<AgentToolDependencies, "loadDevicesFn" | "queryFn">;
+
+/** Run the agent CLI with `argv` (arguments after the command name). */
+export async function runAgentCli(
+  argv: string[],
+  deps: AgentCliDependencies = {},
+): Promise<void> {
   // Keep stdout clean of ADK's experimental class notices.
   setLogLevel(LogLevel.ERROR);
 
   let parsed: ParsedCliArgs;
   try {
-    parsed = parseCliArgs(process.argv.slice(2));
+    parsed = parseCliArgs(argv);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     process.stderr.write(`Error: ${msg}\n\n${USAGE_TEXT}`);
@@ -514,14 +555,29 @@ async function main(): Promise<void> {
     return;
   }
 
+  // Checked before any router is read: fail, or say where the data goes.
+  if (parsed.useLlm) {
+    if (!hasLlmCredentials()) {
+      process.stderr.write(
+        "Error: --use-llm needs a Gemini API key in GOOGLE_GENAI_API_KEY, GOOGLE_API_KEY or GEMINI_API_KEY. " +
+          "No router was contacted. Set a key, or drop --use-llm to plan locally.\n",
+      );
+      process.exitCode = 2;
+      return;
+    }
+    process.stderr.write(
+      `Notice: --use-llm sends router data to Google's Gemini API (model ${DEFAULT_LLM_MODEL}).\n`,
+    );
+  }
+
   if (parsed.subcommand === "fleet-audit") {
-    const payload = await runFleetAuditSubcommand(parsed);
+    const payload = await runFleetAuditSubcommand(parsed, deps);
     process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
     return;
   }
 
   if (parsed.subcommand === "firmware-preflight") {
-    const payload = await runFirmwarePreflightSubcommand(parsed);
+    const payload = await runFirmwarePreflightSubcommand(parsed, deps);
     process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
     return;
   }
@@ -537,5 +593,5 @@ const isEntrypoint =
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isEntrypoint) {
-  await main();
+  await runAgentCli(process.argv.slice(2));
 }

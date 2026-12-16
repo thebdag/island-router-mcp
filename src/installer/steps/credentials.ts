@@ -9,6 +9,7 @@ import {
   deleteRouterPassword,
   saveRouterPassword,
   type PasswordSaveResult,
+  type RouterLoginRole,
   type SecretStore,
 } from "../../credentialStore.js";
 import type { DeviceConfig } from "../../islandSsh.js";
@@ -94,17 +95,24 @@ export async function storeRouterPassword(
   store: SecretStore | undefined,
   deviceId: string,
   password: string,
+  role: RouterLoginRole = "admin",
 ): Promise<{ result: PasswordSaveResult; envValue: string | null }> {
-  const result = await saveRouterPassword(store, deviceId, password);
+  const result = await saveRouterPassword(store, deviceId, password, role);
   return { result, envValue: result.location === "keychain" ? null : password };
 }
 
-/** Remove keychain entries for the given devices (used by Fresh reset and key auth). */
+/**
+ * Remove keychain entries for the given devices (used by Fresh reset, rename and key auth).
+ * Removes the admin and read-only login passwords unless `roles` narrows it.
+ */
 export async function forgetRouterPasswords(
   store: SecretStore | undefined,
   deviceIds: Iterable<string>,
+  roles: readonly RouterLoginRole[] = ["admin", "read"],
 ): Promise<void> {
   for (const id of new Set(deviceIds)) {
-    await deleteRouterPassword(store, id);
+    for (const role of roles) {
+      await deleteRouterPassword(store, id, role);
+    }
   }
 }

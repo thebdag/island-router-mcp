@@ -25,7 +25,8 @@
   "bin": {
     "island-router-mcp": "./build/cli/install.js",
     "island-mcp-server": "./build/server.js",
-    "island-axi": "./build/cli/island-axi.js"
+    "island-axi": "./build/cli/island-axi.js",
+    "island-agent": "./build/agents/launcher.js"
   },
   "files": [
     "build",
@@ -41,7 +42,7 @@
     "start": "node build/server.js",
     "island-axi": "node build/cli/island-axi.js",
     "setup": "node build/cli/install.js",
-    "agent": "node build/agents/cli.js",
+    "agent": "node build/agents/launcher.js",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",

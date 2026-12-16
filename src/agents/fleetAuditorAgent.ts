@@ -20,8 +20,9 @@ import {
 } from "../core/index.js";
 import { loadDevices } from "../devices.js";
 import {
+  DEFAULT_LLM_MODEL,
   createIslandAdkTools,
-  hasLlmCredentials,
+  shouldUseLlm,
   type AgentToolDependencies,
 } from "./tools.js";
 
@@ -42,14 +43,15 @@ export {
 
 export interface FleetAuditWorkflowOptions extends AgentToolDependencies {
   policy?: FleetCompliancePolicy;
+  /** Opt in to the LLM planner, which sends router data to this model. Omit to stay local. */
   model?: string | BaseLlm;
 }
 
 /**
  * Build the ADK `FunctionNode` that audits all devices and routes to:
  * - `"healthy"` when all routers pass
- * - `"needs_remediation"` when non-compliant and LLM credentials/model are available
- * - `"needs_remediation_deterministic"` when non-compliant and no LLM API key is configured
+ * - `"needs_remediation"` when non-compliant and the caller opted in to an LLM (`shouldUseLlm`)
+ * - `"needs_remediation_deterministic"` when non-compliant otherwise, whatever API keys are set
  */
 export function createCollectFleetAuditNode(
   options: FleetAuditWorkflowOptions = {},
@@ -84,7 +86,7 @@ export function createCollectFleetAuditNode(
       ctx.state.set("fleet_audit_report", report);
       if (nonCompliantCount === 0) {
         ctx.route = "healthy";
-      } else if (hasLlmCredentials(options.model)) {
+      } else if (shouldUseLlm(options.model)) {
         ctx.route = "needs_remediation";
       } else {
         ctx.route = "needs_remediation_deterministic";
@@ -125,7 +127,7 @@ export function createHealthyFleetSummaryNode(): FunctionNode<
 }
 
 /**
- * Zero-LLM-token deterministic remediation terminal node used when no Gemini API key is configured.
+ * Zero-LLM-token deterministic remediation terminal node used unless the caller opted in to an LLM.
  */
 export function createDeterministicRemediationNode(): FunctionNode<
   FleetAuditReport,
@@ -154,14 +156,14 @@ export function createDeterministicRemediationNode(): FunctionNode<
     },
     {
       description:
-        "Generates deterministic remediation commands when fleet drift or compliance issues are detected and no LLM API key is configured.",
+        "Generates deterministic remediation commands when fleet drift or compliance issues are detected and no LLM was requested.",
     },
   );
 }
 
 /**
  * ADK `LlmAgent` invoked when `collect_fleet_audit` detects drift or compliance violations
- * and an LLM model/API key is available.
+ * and the caller opted in to an LLM.
  */
 export function createFleetRemediationAgent(
   options: FleetAuditWorkflowOptions = {},
@@ -170,7 +172,7 @@ export function createFleetRemediationAgent(
 
   return new LlmAgent({
     name: "fleet_remediation_planner",
-    model: options.model ?? "gemini-2.5-flash",
+    model: options.model ?? DEFAULT_LLM_MODEL,
     description:
       "Analyzes Island Router fleet compliance failures and config drift, and proposes or executes guarded remediations.",
     instruction: [
@@ -203,7 +205,7 @@ export function createFleetAuditWorkflow(
   return new Workflow({
     name: "island_fleet_audit_workflow",
     description:
-      "Audits an Island Router fleet for compliance and golden-baseline drift, routing healthy fleets or keyless environments to deterministic nodes and LLM-enabled non-compliant fleets to the remediation planner.",
+      "Audits an Island Router fleet for compliance and golden-baseline drift, routing to deterministic nodes unless the caller opted in to the LLM remediation planner for non-compliant fleets.",
     edges: [
       [
         "START",

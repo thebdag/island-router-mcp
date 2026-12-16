@@ -215,6 +215,14 @@ export function sanitizeDeviceEntry(device: DeviceConfig): DeviceConfig {
   if (device.description) {
     sanitized.description = device.description;
   }
+  if (device.readOnlyLogin) {
+    const login = device.readOnlyLogin;
+    sanitized.readOnlyLogin = {
+      username: login.username,
+      authMethod: login.authMethod,
+      ...(login.authMethod === "key" && login.privateKeyPath ? { privateKeyPath: login.privateKeyPath } : {}),
+    };
+  }
   return sanitized;
 }
 

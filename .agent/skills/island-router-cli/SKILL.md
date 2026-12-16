@@ -773,11 +773,11 @@ DHCP reservations permanently bind a MAC address to an IP address:
 
 ```
 # Reserve IP for a device by MAC (from global prompt, no configure terminal needed)
-ip dhcp-reserve aa:bb:cc:dd:ee:ff 192.168.2.100 my-device-name
+ip dhcp-reserve 192.168.2.100 aa:bb:cc:dd:ee:ff
 
 # Multiple devices
-ip dhcp-reserve 11:22:33:44:55:66 192.168.2.101 raspberry-pi
-ip dhcp-reserve aa:bb:cc:11:22:33 192.168.2.102 laptop
+ip dhcp-reserve 192.168.2.101 11:22:33:44:55:66
+ip dhcp-reserve 192.168.2.102 aa:bb:cc:11:22:33
 
 # Save
 write memory
@@ -827,7 +827,7 @@ show ip dhcp-reservations csv    # CSV format for parsing
 
 The `no` prefix removes or disables a configuration:
 ```
-no ip dhcp-reserve <mac>          # Remove a DHCP reservation
+no ip dhcp-reserve <ip> <mac>     # Remove a DHCP reservation (both values are required)
 no ip port-forward <proto> <port> # Remove a port-forward rule
 no ip route <dest> <mask>         # Remove a static route
 no ip dns local-only              # Disable local-only DNS
@@ -874,7 +874,7 @@ Parse strategy:
 ```python
 def add_dhcp_reservation(channel, mac: str, ip: str, hostname: str = ""):
     """Pin a device MAC to a static IP via DHCP reservation."""
-    cmd = f"ip dhcp-reserve {mac} {ip}"
+    cmd = f"ip dhcp-reserve {ip} {mac}"
     if hostname:
         cmd += f" {hostname}"
     run_command(channel, cmd)
