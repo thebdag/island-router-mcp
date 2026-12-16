@@ -90,7 +90,7 @@ export function asErrorPayload(action: string, err: unknown): McpToolResult {
       error: err.message,
       router_refused: true,
       read_only_login: err.readOnlyLogin,
-      help: err.readOnlyLogin
+      help: err.readOnlyLogin && !err.unknownCommand
         ? "This device reads with its read-only login. Remove readOnlyLogin from devices.json to read as admin."
         : "Check the command and retry.",
     });
@@ -206,7 +206,7 @@ export function createIslandMcpServer(options: IslandMcpServerOptions): McpServe
 
   const configureDescription = isReadOnlyMode()
     ? "DISABLED: this server runs in read-only mode (ISLAND_READ_ONLY), so every call is refused. Use island_query for reads."
-    : "WRITE Island Router config (persists with write memory except update/clear_update). Requires confirmation_phrase='apply_change'. Pass device_id, action, params. Call island_actions with kind='configure' for schemas.";
+    : "WRITE Island Router config (persists with write memory except update/clear_update). Requires confirmation_phrase='apply_change'. Pass device_id, action, params. Call island_actions with kind='configure' for schemas. Result: applied/configured/removed/deleted/updated/cleared is true (done), false (a removal the router still lists, or no update to install) or null (not confirmed). If 'warning' is present, read it and check the router before retrying; 'verified' tells whether reading the change back shows it.";
 
   server.tool(
     "island_configure",

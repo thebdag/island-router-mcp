@@ -115,8 +115,12 @@ export function parseSyslogConfig(raw: string): SyslogConfig {
     const lower = line.toLowerCase();
 
     const serverMatch = SERVER_RE.exec(lower);
-    if (serverMatch && serverMatch[1] !== "none" && serverMatch[1] !== "not") {
-      config.server = serverMatch[1] ?? null;
+    // `No server configured`, `Server: none`, `Server not configured`
+    if (serverMatch && !["none", "not", "configured"].includes(serverMatch[1] ?? "")) {
+      // `<host>[:<port>]`
+      const withPort = /^([^:]+):(\d+)$/.exec(serverMatch[1] ?? "");
+      config.server = withPort?.[1] ?? serverMatch[1] ?? null;
+      if (withPort) config.port = Number.parseInt(withPort[2] ?? "", 10);
       config.enabled = true;
     }
 
@@ -131,4 +135,27 @@ export function parseSyslogConfig(raw: string): SyslogConfig {
   }
 
   return config;
+}
+
+/**
+ * Syslog forwarding, field by field: the `syslog ...` lines of the running-config, then
+ * `show syslog` for what they leave out (on fw 4.1.1 it does not list the server).
+ *
+ * The running-config wins a conflict. It holds the setting itself in a fixed syntax, while
+ * `show syslog` is free text that may mention another server or level. A port from
+ * `show syslog` is used only with the server it belongs to.
+ */
+export function resolveSyslogConfig(showSyslog: string, runningConfig: string): SyslogConfig {
+  const shown = parseSyslogConfig(showSyslog);
+  const lines = runningConfig.split("\n").filter((line) => /^\s*syslog\s/i.test(line));
+  const saved = parseSyslogConfig(lines.join("\n"));
+  const server = saved.server ?? shown.server;
+  const shownPort = shown.server === null || shown.server === server ? shown.port : null;
+  return {
+    server,
+    port: saved.port ?? shownPort,
+    level: saved.level ?? shown.level,
+    protocol: saved.protocol ?? shown.protocol,
+    enabled: server !== null,
+  };
 }

@@ -7,8 +7,8 @@
 
 import type { DeviceConfig } from "../islandSsh.js";
 import { parseInterfaceSummary, type InterfaceSummary } from "../parsers/interfaces.js";
-import { parseSyslogConfig, type SyslogConfig } from "../parsers/logs.js";
-import { parseNtpConfig, parseNtpStatus, type NtpConfig, type NtpStatus } from "../parsers/ntp.js";
+import { resolveSyslogConfig, type SyslogConfig } from "../parsers/logs.js";
+import { parseNtpStatus, resolveNtpConfig, type NtpConfig, type NtpStatus } from "../parsers/ntp.js";
 import { parseVersion, type VersionInfo } from "../parsers/system.js";
 import { parseVpnPeers, type VpnPeer, type VpnSummary } from "../parsers/vpn.js";
 import type { QueryParams } from "./query.js";
@@ -214,16 +214,19 @@ function checkSyslogCompliance(
   minSyslogLevel: number,
 ): DeviceComplianceCheck {
   const hasServer = syslog.enabled && Boolean(syslog.server);
-  const parsedLevel =
-    syslog.level === null ? Number.NaN : Number.parseInt(String(syslog.level), 10);
-  const levelOk =
-    syslog.level === null ||
-    (!Number.isNaN(parsedLevel) && parsedLevel >= minSyslogLevel);
+  // No level anywhere means the router's default, 7 (verbose debug), which sends everything.
+  const level = String(syslog.level ?? "7");
+  let levelProblem = "";
+  if (!/^[0-7]$/.test(level)) {
+    levelProblem = ", not a level from 0 to 7";
+  } else if (Number(level) < minSyslogLevel) {
+    levelProblem = `, below the minimum ${String(minSyslogLevel)}`;
+  }
   return {
     name: "syslog_forwarding",
-    passed: hasServer && levelOk,
+    passed: hasServer && levelProblem === "",
     detail: hasServer
-      ? `Syslog server ${syslog.server} (level ${String(syslog.level ?? "default")})`
+      ? `Syslog server ${syslog.server} (level ${String(syslog.level ?? "default")}${levelProblem})`
       : "Syslog forwarding is not configured",
   };
 }
@@ -425,8 +428,8 @@ export async function collectDeviceAuditSnapshot(
       version: parseVersion(raw["show version"] ?? ""),
       interfaces: parseInterfaceSummary(raw["show interface summary"] ?? ""),
       vpn_peers: parseVpnPeers(raw["show vpns"] ?? "").peers,
-      syslog_config: parseSyslogConfig(raw["show syslog"] ?? ""),
-      ntp_config: parseNtpConfig(raw["show ntp"] ?? ""),
+      syslog_config: resolveSyslogConfig(raw["show syslog"] ?? "", raw["show running-config"] ?? ""),
+      ntp_config: resolveNtpConfig(raw["show ntp"] ?? "", raw["show running-config"] ?? ""),
       ntp_status: parseNtpStatus(raw["show ntp status"] ?? ""),
       running_config: raw["show running-config"] ?? "",
     };

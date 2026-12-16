@@ -68,7 +68,7 @@ export interface InstallSummary {
     url?: string;
     username?: string;
     observabilityDir?: string;
-    syslogConfigured?: boolean;
+    syslogConfigured?: boolean | null;
     syslogTarget?: string;
     includeTrafficEtl?: boolean;
     customTopics?: string[];
@@ -471,7 +471,8 @@ export function renderSummaryCard(
       if (g.syslogConfigured && g.syslogTarget) {
         lines.push(`  ${p.emerald(sym.pass)} Router syslog -> ${g.syslogTarget}`);
       } else if (g.syslogTarget) {
-        lines.push(`  ${p.muted("-")} Syslog target: ${g.syslogTarget} (not pushed to router)`);
+        const why = g.syslogConfigured === null ? "push failed or not confirmed; check the router" : "not pushed to router";
+        lines.push(`  ${p.muted("-")} Syslog target: ${g.syslogTarget} (${why})`);
       }
       if (g.includeTrafficEtl) {
         lines.push(`  ${p.emerald(sym.pass)} Dashboard: syslog + show history traffic ETL`);

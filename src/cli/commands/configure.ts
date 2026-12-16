@@ -90,6 +90,9 @@ const REQUIRED_FLAGS: Partial<Record<Action, readonly string[]>> = {
   "delete-vlan": ["vlan-id"],
 };
 
+/** An update can print a lot of progress; its outcome is at the end. */
+const MAX_UPDATE_OUTPUT = 2_000;
+
 function requireFlag(
   flags: Record<string, string | boolean>,
   name: string,
@@ -234,12 +237,15 @@ async function runConfigure(
   const result = await callCore(() => dispatchConfigure(device, params, { surface: "axi" }));
 
   const compact: Record<string, unknown> = { ...result };
+  // Replies worth reading stay visible: the core repeats any it does not know in `unexpected_replies`.
   delete compact.config_output;
   delete compact.write_output;
   delete compact.days_output;
   delete compact.time_output;
-  delete compact.update_output;
   delete compact.clear_output;
+  if (typeof compact.update_output === "string") {
+    compact.update_output = compact.update_output.slice(-MAX_UPDATE_OUTPUT);
+  }
   delete compact.version_history;
   if (typeof compact.reservations === "string") delete compact.reservations;
   if (typeof compact.ntp_config === "string") delete compact.ntp_config;

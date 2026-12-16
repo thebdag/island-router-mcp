@@ -9,7 +9,7 @@
 import type { DeviceConfig } from "../islandSsh.js";
 import { parseDhcpReservationsCsv, type DhcpReservation } from "../parsers/dhcp.js";
 import { parseInterfaceSummary, type InterfaceSummary } from "../parsers/interfaces.js";
-import { parseNtpConfig, parseNtpStatus, type NtpConfig, type NtpStatus } from "../parsers/ntp.js";
+import { parseNtpStatus, resolveNtpConfig, type NtpConfig, type NtpStatus } from "../parsers/ntp.js";
 import { parseNeighbors, parseRoutes, type Neighbor, type Route } from "../parsers/routes.js";
 import { parseVersion, type VersionInfo } from "../parsers/system.js";
 import { parseVpnPeers, type VpnPeer, type VpnSummary } from "../parsers/vpn.js";
@@ -100,7 +100,7 @@ export async function captureFirmwareSnapshot(
       dhcp_reservations: parseDhcpReservationsCsv(
         raw["show ip dhcp-reservations csv"] ?? "",
       ),
-      ntp_config: parseNtpConfig(raw["show ntp"] ?? ""),
+      ntp_config: resolveNtpConfig(raw["show ntp"] ?? "", raw["show running-config"] ?? ""),
       ntp_status: parseNtpStatus(raw["show ntp status"] ?? ""),
     };
   }

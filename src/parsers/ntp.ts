@@ -2,6 +2,8 @@
  * parsers/ntp.ts — Parse `show ntp`, `show ntp status`, and `show ntp associations`.
  */
 
+import { isIP } from "node:net";
+
 export interface NtpConfig {
   servers: string[];
   enabled: boolean;
@@ -34,13 +36,27 @@ export interface NtpAssociation {
 
 const SEPARATOR_RE = /^[=-]{3,}/;
 
-/** Add a server address to the config if it is a real value. */
-function addServer(config: NtpConfig, server: string): void {
+/**
+ * True for an IPv4 or IPv6 address, or a hostname with a dot. A name without one (`nas`) is not
+ * accepted: it looks the same as a keyword (`none`, `clock-period`).
+ */
+function isAddress(text: string): boolean {
+  if (isIP(text) !== 0) return true;
+  const labels = text.split(".");
+  return (
+    labels.length > 1 &&
+    labels.every((label) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/i.test(label)) &&
+    /[a-z]/i.test(labels.at(-1) ?? "")
+  );
+}
+
+/** Add a server to the config. False when `server` is not an address. */
+function addServer(config: NtpConfig, server: string): boolean {
   const cleaned = server.replace(",", "");
-  if (cleaned === "none" || cleaned === "not" || cleaned === "configured") return;
-  if (config.servers.includes(cleaned)) return;
-  config.servers.push(cleaned);
+  if (!isAddress(cleaned)) return false;
+  if (!config.servers.includes(cleaned)) config.servers.push(cleaned);
   config.enabled = true;
+  return true;
 }
 
 /**
@@ -74,6 +90,23 @@ export function parseNtpConfig(raw: string): NtpConfig {
     }
   }
 
+  return config;
+}
+
+/**
+ * NTP servers from `show ntp`, else from the `ntp <address>...` lines of the running-config:
+ * on fw 4.1.1 `show ntp` does not list them.
+ */
+export function resolveNtpConfig(showNtp: string, runningConfig: string): NtpConfig {
+  const config = parseNtpConfig(showNtp);
+  if (config.servers.length > 0) return config;
+  for (const line of runningConfig.split("\n")) {
+    const words = /^ntp\s+(?:server\s+)?(\S.*)$/i.exec(line.trim())?.[1]?.split(/\s+/) ?? [];
+    for (const word of words) {
+      // Not a server list (`ntp clock-period 17179738`), or options after the servers.
+      if (!addServer(config, word)) break;
+    }
+  }
   return config;
 }
 

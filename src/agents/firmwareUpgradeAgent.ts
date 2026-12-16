@@ -18,8 +18,9 @@ import {
 } from "../core/index.js";
 import { loadDevices, resolveDevice } from "../devices.js";
 import {
+  DEFAULT_LLM_MODEL,
   createIslandAdkTools,
-  hasLlmCredentials,
+  shouldUseLlm,
   type AgentToolDependencies,
 } from "./tools.js";
 
@@ -34,6 +35,7 @@ export {
 
 export interface FirmwareUpgradeWorkflowOptions extends AgentToolDependencies {
   deviceId?: string;
+  /** Opt in to the LLM planner, which sends router data to this model. Omit to stay local. */
   model?: string | BaseLlm;
 }
 
@@ -87,7 +89,7 @@ export function createPreflightSnapshotNode(
       const dev = resolveDevice(getDevices(), requestedId);
       const snapshot = await captureFirmwareSnapshot(dev, queryFn);
       ctx.state.set("preflight_snapshot", snapshot);
-      ctx.route = hasLlmCredentials(options.model)
+      ctx.route = shouldUseLlm(options.model)
         ? "llm_planner"
         : "deterministic_planner";
       return snapshot;
@@ -100,7 +102,7 @@ export function createPreflightSnapshotNode(
 }
 
 /**
- * Zero-LLM-token deterministic firmware upgrade planner node when no Gemini API key is configured.
+ * Zero-LLM-token deterministic firmware upgrade planner node used unless the caller opted in to an LLM.
  */
 export function createDeterministicFirmwarePlannerNode(): FunctionNode<
   FirmwareDeviceSnapshot,
@@ -140,7 +142,7 @@ export function createFirmwarePlannerAgent(
 
   return new LlmAgent({
     name: "firmware_upgrade_planner",
-    model: options.model ?? "gemini-2.5-flash",
+    model: options.model ?? DEFAULT_LLM_MODEL,
     description:
       "Analyzes Island Router pre-flight snapshots, assesses firmware upgrade compatibility, and generates an upgrade runbook with rollback steps.",
     instruction: [

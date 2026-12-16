@@ -154,8 +154,8 @@ async function reusePooled(key: string, identity: string): Promise<ShellSession 
   }
   try {
     const prompt = await probeSession(session);
-    if (isSubContextPrompt(prompt)) {
-      // Left in interface context: never hand that to the next caller.
+    if (isSubContextPrompt(prompt) || (session.prompt && prompt !== session.prompt.trim())) {
+      // Left in interface context (or renamed since): never hand that to the next caller.
       closeSession(session);
       return undefined;
     }

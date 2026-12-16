@@ -46,9 +46,13 @@ export interface AgentToolDependencies {
   ) => Promise<Record<string, unknown>>;
 }
 
+/** Gemini model used when the caller opts in to an LLM without naming one. */
+export const DEFAULT_LLM_MODEL = "gemini-2.5-flash";
+
 /**
  * True when an injected `BaseLlm` instance is provided or a Gemini/Google GenAI
- * API key is present in the environment.
+ * API key is present in the environment. Says only that an LLM *could* be called;
+ * `shouldUseLlm` decides whether one may be.
  */
 export function hasLlmCredentials(model?: string | BaseLlm): boolean {
   if (model !== undefined && isBaseLlm(model)) {
@@ -60,6 +64,15 @@ export function hasLlmCredentials(model?: string | BaseLlm): boolean {
     process.env["GEMINI_API_KEY"],
   ];
   return envKeys.some((val) => typeof val === "string" && val.trim().length > 0);
+}
+
+/**
+ * True when a workflow may send router data to an LLM: the caller passed `model`
+ * (the opt-in) and it can be reached. An API key in the environment is never enough,
+ * because it may be there for another tool.
+ */
+export function shouldUseLlm(model?: string | BaseLlm): boolean {
+  return model !== undefined && hasLlmCredentials(model);
 }
 
 /**

@@ -184,8 +184,9 @@ Tool errors come back with `isError: true` and a JSON body (`error`, plus `help`
 
 - **SSH host-key verification:** Verified against `~/.ssh/known_hosts`, `ROUTER_KNOWN_HOSTS`, or per-device `hostKeyFingerprint` by default (explicit opt-in `ISLAND_SSH_INSECURE_HOST_KEY=true` for isolated lab setups).
 - **Allowlisted reads & validated writes:** Reads run allowlisted `show` commands (`src/allowedCommands.ts`); writes validate MAC, IP, hostname, and control characters before SSH and require explicit confirmation (`--confirm`, `confirmation_phrase: "apply_change"`, or ADK HITL).
-- **No partial saves:** Each config command's reply is checked for router errors (`% Unknown command`, `Invalid input`, `Error:` …). On an error the action stops and `write memory` is skipped, so startup-config is never overwritten with a failed or half-applied change. A failed `create_vlan` also leaves interface context with `end`.
-- **Read-only mode and audit trail:** `ISLAND_READ_ONLY=true` blocks all writes. Every write attempt (allowed, failed, or refused) is logged as one JSON line with secrets redacted, to stderr or `ISLAND_AUDIT_LOG`. Each line says who: `actor` (computer account, machine, process id, MCP client name, optional `ISLAND_AUDIT_ACTOR` label) and `router_user` (the router login used).
+- **No partial saves:** Each config command's reply is checked for router errors (`% Unknown command`, `Invalid input`, `Error:` …). On an error the action stops and `write memory` is skipped, so startup-config is never overwritten with a failed or half-applied change. A failed `create_vlan` also leaves interface context with `end`, or closes the session.
+- **Honest results:** After saving, each change is read back where the router shows it. `applied` / `configured` / `removed` / `deleted` / `updated` / `cleared` is `true` (saved without an error), `false` (a removal the router still lists, or no update to install) or `null` (not confirmed); `verified` is the read-back result. A saved change that could not be read back is `true` with a `warning`. When `warning` is present, check the router before you retry. A router reply the tool does not know appears in `unexpected_replies`.
+- **Read-only mode and audit trail:** `ISLAND_READ_ONLY=true` blocks all writes. Every write attempt (done, unconfirmed, failed, or refused) is logged as one JSON line with secrets redacted, to stderr or `ISLAND_AUDIT_LOG`. Each line says who: `actor` (computer account, machine, process id, MCP client name, optional `ISLAND_AUDIT_ACTOR` label) and `router_user` (the router login used).
 - **Least-privilege reads:** with `readOnlyLogin` set, reads log in as the router's read-only account, so only writes hold the `admin` login.
 - **One change at a time per router:** Calls to the same router are queued, so two writes can never interleave or race on `write memory`.
 - **Local-first isolation:** The router password lives in the OS keychain (or a `0600` `~/.island-router/.env` when no keychain exists) and is never written to `devices.json`, MCP client configs, or stdout/stderr; optional Grafana credentials live in `observability/.env`, local Loki/Grafana ports bind to loopback (`127.0.0.1`), and the package ships with zero third-party telemetry.
@@ -204,6 +205,22 @@ island-agent firmware-preflight --live --device island-main
 ```
 
 From a source checkout: `npm run build && npm run agent -- fleet-audit --demo-drift`. Without `@google/adk`, `island-agent` prints these install steps instead of crashing. Agent writes go through the same confirmation, read-only mode, lock and audit log as every other surface.
+
+**Privacy:** planning runs on your computer by default, and no router data goes to a model, even if a Gemini API key is set for another tool. To plan with Google's Gemini API (model `gemini-2.5-flash`) instead, add `--use-llm` and set `GOOGLE_GENAI_API_KEY`, `GOOGLE_API_KEY` or `GEMINI_API_KEY` in the environment:
+
+```bash
+island-agent firmware-preflight --live --device island-main --use-llm
+```
+
+With `--use-llm`, this data goes to Google, unredacted:
+
+| Command | Sent |
+| --- | --- |
+| `fleet-audit` | When a router fails a check: the audit report for every router (id, address, firmware, checks, config drift lines). Nothing when all pass. |
+| `firmware-preflight` | Always: the full snapshot (version and serial number, running-config, interfaces, routes, neighbors, VPN peers, DHCP reservations, NTP). |
+| Both, if the model asks | The device list (id, address, username; never passwords) and the result of any read-only query, such as logs or the full config. |
+
+A notice on stderr names the model before anything is sent. Without a key, `--use-llm` exits with code 2 before any router is read. The model cannot change a router from this command: a write it asks for is only reported as `awaiting_confirmation`.
 
 ## Skills
 
@@ -231,7 +248,7 @@ From a source checkout: `npm run build && npm run agent -- fleet-audit --demo-dr
 | Syslog level rejected | Send `0`–`7`, not `info`. |
 | `Invalid device inventory '…devices.json'` / `CONFIG_ERROR` | Fix the listed entries (see `devices.example.json`) or delete the file to use `ROUTER_*` variables. |
 | `Router rejected '…'` / `ROUTER_REJECTED` | The router refused a command. Nothing was saved; check the values and retry. |
-| `Router refused '<show command>'` / `ROUTER_REJECTED` / `router_refused` | The router refused a read. If the device has `readOnlyLogin`, that login may not be allowed to run it; remove `readOnlyLogin` to read as admin. |
+| `Router refused '<show command>'` / `ROUTER_REJECTED` / `router_refused` | The router refused a read. `"<word>" is unknown` means it does not know that word: check the command first. Otherwise, if the device has `readOnlyLogin`, that login may not be allowed to run it; remove `readOnlyLogin` to read as admin. |
 | `island-agent needs the optional package @google/adk` | Install it next to this package: `npm install -g island-router-mcp @google/adk`. |
 | `Read-only mode is on` / `READ_ONLY` | `ISLAND_READ_ONLY` is set for this server or shell. Unset it to allow writes. |
 | `Router … is busy` / `ROUTER_BUSY` | Another Island program (MCP server, `island-axi`, agent, or setup) is using that router. Calls wait up to 60 s, then give up; nothing was sent. Retry when it finishes. If none is running, delete the lock file named in the message. |

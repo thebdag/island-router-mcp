@@ -122,6 +122,7 @@ export {
   assertCliSuccess,
   CliCommandError,
   findCliError,
+  UnknownOutcomeError,
   VlanPartialFailureError,
   type CliErrorContext,
 } from "./cliErrors.js";
