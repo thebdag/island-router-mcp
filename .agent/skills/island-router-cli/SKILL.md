@@ -226,7 +226,7 @@ When pairing Island Router with UniFi switches and access points:
 3. **Static Reservations**:
    If an IoT device has a reserved IP, migrate it to the new VLAN subnet:
    ```text
-   ip dhcp-reserve 192.168.20.50 aa:bb:cc:dd:ee:ff smart-plug
+   ip dhcp-reserve 192.168.20.50 aa:bb:cc:dd:ee:ff
    write memory
    ```
 4. **Discovering IoT Devices (Fingerprinting)**:
@@ -872,12 +872,9 @@ Parse strategy:
 ### DHCP Reservation Automation
 
 ```python
-def add_dhcp_reservation(channel, mac: str, ip: str, hostname: str = ""):
-    """Pin a device MAC to a static IP via DHCP reservation."""
-    cmd = f"ip dhcp-reserve {ip} {mac}"
-    if hostname:
-        cmd += f" {hostname}"
-    run_command(channel, cmd)
+def add_dhcp_reservation(channel, mac: str, ip: str):
+    """Pin a device MAC to a static IP via DHCP reservation. The router does not store a name."""
+    run_command(channel, f"ip dhcp-reserve {ip} {mac}")
     run_command(channel, "write memory")
 
 def list_dhcp_reservations(channel) -> str:

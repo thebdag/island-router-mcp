@@ -213,16 +213,10 @@ describe("shared validators", () => {
 });
 
 describe("core actions reject invalid/injection payloads BEFORE opening SSH", () => {
-  it("configAddDhcp blocks hostname injection before SSH", async () => {
-    await expect(
-      configAddDhcp(DUMMY_DEVICE, "aa:bb:cc:dd:ee:ff", "192.0.2.50", "nas\nreboot"),
-    ).rejects.toThrow();
-    await expect(
-      configAddDhcp(DUMMY_DEVICE, "aa:bb:cc:dd:ee:ff", "192.0.2.50", "nas; reboot"),
-    ).rejects.toThrow();
-    await expect(
-      configAddDhcp(DUMMY_DEVICE, "aa:bb:cc:dd:ee:ff", "192.0.2.50", "nas extra"),
-    ).rejects.toThrow();
+  it("configAddDhcp blocks MAC and IP injection before SSH", async () => {
+    await expect(configAddDhcp(DUMMY_DEVICE, "aa:bb:cc:dd:ee:ff\nreboot", "192.0.2.50")).rejects.toThrow();
+    await expect(configAddDhcp(DUMMY_DEVICE, "aa:bb:cc:dd:ee:ff", "192.0.2.50\nreboot")).rejects.toThrow();
+    await expect(configAddDhcp(DUMMY_DEVICE, "aa:bb:cc:dd:ee:ff", "192.0.2.50; reboot")).rejects.toThrow();
     expect(withSessionMock).not.toHaveBeenCalled();
   });
 
