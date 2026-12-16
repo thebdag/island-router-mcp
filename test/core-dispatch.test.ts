@@ -187,10 +187,9 @@ describe("core/configure dispatchConfigure", () => {
       action: "add_dhcp",
       mac: "aa:bb:cc:dd:ee:01",
       ip: "192.0.2.10",
-      hostname: "printer",
     });
     expect(addDhcp.applied).toBe(true);
-    expect(mockRunCommand).toHaveBeenCalledWith(FAKE_SESSION, "ip dhcp-reserve 192.0.2.10 aa:bb:cc:dd:ee:01 printer", 2000);
+    expect(mockRunCommand).toHaveBeenCalledWith(FAKE_SESSION, "ip dhcp-reserve 192.0.2.10 aa:bb:cc:dd:ee:01", 2000);
     expect(mockRunCommand).toHaveBeenCalledWith(FAKE_SESSION, "write memory", 3000);
 
     const remDhcp = await dispatchConfigure(DEV, { action: "remove_dhcp", mac: "aa:bb:cc:dd:ee:01" });

@@ -69,7 +69,7 @@ describe("describeAction", () => {
   it("returns the full spec", () => {
     const spec = describeAction("add_dhcp");
     expect(spec.kind).toBe("configure");
-    expect(spec.params.map((p) => p.name)).toEqual(["mac", "ip", "hostname"]);
+    expect(spec.params.map((p) => p.name)).toEqual(["mac", "ip"]);
 
     const vlanSpec = describeAction("create_vlan");
     expect(vlanSpec.kind).toBe("configure");
@@ -166,11 +166,10 @@ describe("formatActionError", () => {
     expect(payload.error).toBe("'mac' required");
     expect(payload.action).toBe("add_dhcp");
     expect(payload.required).toEqual(["mac", "ip"]);
-    expect(payload.optional).toEqual(["hostname"]);
+    expect(payload.optional).toEqual([]);
     expect(payload.example).toEqual({
       mac: "aa:bb:cc:dd:ee:ff",
       ip: "192.0.2.50",
-      hostname: "nas",
     });
     expect(payload.help).toBe("Call island_actions with action='add_dhcp' for the full schema");
   });

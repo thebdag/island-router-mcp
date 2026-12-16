@@ -311,7 +311,7 @@ describe("cli configure command", () => {
     });
 
     const res = await configureCommand(
-      ["add-dhcp", "--mac", "aa:bb:cc:dd:ee:01", "--ip", "192.0.2.10", "--hostname", "tv", "--confirm"],
+      ["add-dhcp", "--mac", "aa:bb:cc:dd:ee:01", "--ip", "192.0.2.10", "--confirm"],
       CTX,
     );
     expect(res.applied).toBe(true);
