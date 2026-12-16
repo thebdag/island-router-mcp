@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Only the latest `0.8.x` minor release line receives security fixes.
+Only the latest `0.9.x` minor release line receives security fixes.
 
 | Version | Supported |
 | --- | --- |
-| `0.8.x` | :white_check_mark: Yes |
-| `< 0.8.0` | :x: No |
+| `0.9.x` | :white_check_mark: Yes |
+| `< 0.9.0` | :x: No |
 
 ## Reporting a Vulnerability
 

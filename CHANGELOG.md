@@ -8,6 +8,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+---
+
+## [0.9.0] — 2026-12-15
+
 ### Security
 - Writes no longer persist failed or partial changes. Every config command's reply is checked for Island CLI errors (`% …`, `Error:`, `Invalid …`, `Unknown/Ambiguous/Incomplete command`, `failed`); on an error the action stops before `write memory` and returns an error naming the command and the router's reply, instead of `applied: true`. A failed `write memory` is reported as not saved. `create_vlan` sends `end` after a failure so the session never stays in interface context; if the router rejects that `end`, the session is discarded instead of reused.
 - A change is no longer reported as done when the router refused it in words the tool did not know. After `write memory` every action reads the change back: `applied` / `configured` / `removed` / `deleted` / `updated` / `cleared` is now `true` (saved without an error), `false` (a removal the router still lists, or no update to install) or `null` (not confirmed), with new fields `verified`, `warning` and `unexpected_replies`. **Callers that only test for `true` keep working; callers that assumed `true` must handle `null`.** Plain-word refusals (`Permission denied`, `No space left on device`, …) are now errors. A connection lost after saving is reported as saved but not verified, not as a failed change. `update` compares the version before and after, and tells you to check `show version` before retrying.
