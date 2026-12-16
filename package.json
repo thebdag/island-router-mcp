@@ -84,7 +84,7 @@
   },
   "devDependencies": {
     "@google/adk": "^2.5.0",
-    "@types/dotenv": "^6.1.1",
+    "@types/dotenv": "^8.2.3",
     "@types/node": "^26.6.11",
     "@types/ssh2": "^1.15.6",
     "@vitest/coverage-v8": "^5.1.2",
