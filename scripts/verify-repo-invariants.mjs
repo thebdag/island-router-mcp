@@ -85,7 +85,7 @@ function listTsFiles(dir) {
     }
   };
   walk(dir);
-  return out.sort();
+  return out.sort((a, b) => a.localeCompare(b));
 }
 
 /** 1-based line number of a character offset. */
@@ -110,16 +110,19 @@ function codeHits(rel, re) {
 function importsOf(source) {
   const code = stripComments(source);
   const found = [];
-  const staticRe = /(?:^|[\n;])\s*(?:import|export)\s+(type\s+)?[^;]*?\bfrom\s*["']([^"']+)["']/g;
-  for (const m of code.matchAll(staticRe)) {
-    found.push({ specifier: m[2], typeOnly: Boolean(m[1]), line: lineAt(code, m.index + m[0].length) });
+  // Each `from "x"` belongs to the nearest import/export keyword before it.
+  for (const m of code.matchAll(/\bfrom\s*["']([^"'\n]+)["']/g)) {
+    const start = Math.max(code.lastIndexOf("import", m.index), code.lastIndexOf("export", m.index));
+    if (start === -1) {
+      continue;
+    }
+    const typeOnly = /^(?:import|export)\s+type\b/.test(code.slice(start, m.index));
+    found.push({ specifier: m[1], typeOnly, line: lineAt(code, m.index) });
   }
-  const sideEffectRe = /(?:^|[\n;])\s*import\s*["']([^"']+)["']/g;
-  for (const m of code.matchAll(sideEffectRe)) {
-    found.push({ specifier: m[1], typeOnly: false, line: lineAt(code, m.index + m[0].length) });
+  for (const m of code.matchAll(/^[ \t]*import[ \t]*["']([^"'\n]+)["']/gm)) {
+    found.push({ specifier: m[1], typeOnly: false, line: lineAt(code, m.index) });
   }
-  const dynamicRe = /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g;
-  for (const m of code.matchAll(dynamicRe)) {
+  for (const m of code.matchAll(/\bimport\s*\(\s*["']([^"'\n]+)["']\s*\)/g)) {
     found.push({ specifier: m[1], typeOnly: false, line: lineAt(code, m.index) });
   }
   return found;
@@ -287,7 +290,7 @@ check("Agent instruction pointers (each CLAUDE.md is exactly '@AGENTS.md', besid
   };
   walk("");
   const hits = [];
-  for (const dir of [...dirsWith["CLAUDE.md"]].sort()) {
+  for (const dir of [...dirsWith["CLAUDE.md"]].sort((a, b) => a.localeCompare(b))) {
     const rel = dir === "." ? "CLAUDE.md" : `${dir}/CLAUDE.md`;
     if (readSource(rel).trim() !== "@AGENTS.md") {
       hits.push(`${rel}: must contain only '@AGENTS.md' (put the rules in AGENTS.md)`);
@@ -296,7 +299,7 @@ check("Agent instruction pointers (each CLAUDE.md is exactly '@AGENTS.md', besid
       hits.push(`${rel}: no AGENTS.md beside it to import`);
     }
   }
-  for (const dir of [...dirsWith["AGENTS.md"]].sort()) {
+  for (const dir of [...dirsWith["AGENTS.md"]].sort((a, b) => a.localeCompare(b))) {
     if (!dirsWith["CLAUDE.md"].has(dir)) {
       const rel = dir === "." ? "CLAUDE.md" : `${dir}/CLAUDE.md`;
       hits.push(`${rel}: missing; create it containing '@AGENTS.md' so Claude Code loads these rules`);
@@ -325,7 +328,7 @@ check("Env vars documented (every ISLAND_*/ROUTER_* name in src/ appears in READ
     }
   }
   const hits = [];
-  for (const [name, where] of [...names].sort()) {
+  for (const [name, where] of [...names].sort((a, b) => a[0].localeCompare(b[0]))) {
     if (!NOT_SETTINGS.has(name) && !readme.includes(`\`${name}\``)) {
       hits.push(`${name}  (first used at ${where})`);
     }

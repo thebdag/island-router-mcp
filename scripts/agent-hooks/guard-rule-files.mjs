@@ -9,6 +9,9 @@
  */
 
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 function readStdin() {
   return new Promise((resolve) => {
@@ -43,8 +46,9 @@ async function main() {
     return;
   }
 
-  const projectDir = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
-  const rel = path.relative(projectDir, path.resolve(input.cwd || projectDir, target));
+  // Only used to name the target relative to the repo; nothing is read or written.
+  const base = typeof input.cwd === "string" && input.cwd !== "" ? input.cwd : ROOT;
+  const rel = path.relative(ROOT, path.resolve(base, target));
   if (rel.startsWith("..") || path.isAbsolute(rel) || !isStandingRuleFile(rel)) {
     return;
   }

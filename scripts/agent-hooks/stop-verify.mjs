@@ -8,17 +8,23 @@
  * output to stderr, which sends the agent back to fix it.
  *
  * - Skips when nothing under the code paths changed, or when this exact state
- *   already passed (fingerprint cached in the git dir).
+ *   already passed (fingerprint cached in node_modules/.cache/).
  * - If the agent was already sent back once (stop_hook_active) and the checks
  *   still fail, it lets the agent stop and tells the person instead, so a
  *   problem the agent cannot fix never loops forever.
+ *
+ * Paths and programs come only from this file's location and fixed
+ * directories, never from hook input or PATH.
  */
 
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const CACHE_FILE = path.join(ROOT, "node_modules", ".cache", "island-stop-verify");
 const STEPS = ["typecheck", "build", "verify:invariants", "test"];
 const SCOPE = [
   "src",
@@ -35,6 +41,21 @@ const SCOPE = [
 ];
 const TAIL_LINES = 60;
 
+const GIT_BIN = [
+  "/usr/bin/git",
+  "/usr/local/bin/git",
+  "/opt/homebrew/bin/git",
+  "/bin/git",
+  "C:\\Program Files\\Git\\cmd\\git.exe",
+].find((candidate) => fs.existsSync(candidate));
+
+// npm ships next to the node binary that runs this hook (Unix: ../lib, Windows: same dir).
+const NODE_DIR = path.dirname(process.execPath);
+const NPM_CLI = [
+  path.join(NODE_DIR, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js"),
+  path.join(NODE_DIR, "node_modules", "npm", "bin", "npm-cli.js"),
+].find((candidate) => fs.existsSync(candidate));
+
 function readStdin() {
   return new Promise((resolve) => {
     let data = "";
@@ -46,18 +67,17 @@ function readStdin() {
   });
 }
 
-function makeGit(root) {
-  return (args, options = {}) =>
-    execFileSync("git", args, {
-      cwd: root,
-      encoding: options.encoding ?? "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: 64 * 1024 * 1024,
-    });
+function git(args, encoding = "utf8") {
+  return execFileSync(GIT_BIN, args, {
+    cwd: ROOT,
+    encoding,
+    stdio: ["ignore", "pipe", "ignore"],
+    maxBuffer: 64 * 1024 * 1024,
+  });
 }
 
 /** Paths in SCOPE that differ from origin/main or have uncommitted changes. */
-function changedPaths(git) {
+function changedPaths() {
   const changed = new Set();
   for (const line of git(["status", "--porcelain", "--untracked-files=all", "--", ...SCOPE]).split("\n")) {
     if (line.trim() !== "") {
@@ -78,18 +98,18 @@ function changedPaths(git) {
 }
 
 /** Hash of HEAD, the uncommitted diff, and untracked file contents in SCOPE. */
-function fingerprint(git, root) {
+function fingerprint() {
   const hash = createHash("sha256");
   hash.update(git(["rev-parse", "HEAD"]));
-  hash.update(git(["diff", "HEAD", "--binary", "--", ...SCOPE], { encoding: "buffer" }));
+  hash.update(git(["diff", "HEAD", "--binary", "--", ...SCOPE], "buffer"));
   const untracked = git(["ls-files", "--others", "--exclude-standard", "--", ...SCOPE])
     .split("\n")
     .filter(Boolean)
-    .sort();
+    .sort((a, b) => a.localeCompare(b));
   for (const file of untracked) {
     hash.update(file);
     try {
-      hash.update(fs.readFileSync(path.join(root, file)));
+      hash.update(fs.readFileSync(path.join(ROOT, file)));
     } catch {
       hash.update("<unreadable>");
     }
@@ -98,28 +118,30 @@ function fingerprint(git, root) {
 }
 
 function tail(text, lines) {
-  const all = text.trimEnd().split("\n");
-  return all.slice(-lines).join("\n");
+  return text.trimEnd().split("\n").slice(-lines).join("\n");
 }
 
-function runStep(root, step) {
-  const result = spawnSync("npm", ["run", "-s", step], {
-    cwd: root,
+function runStep(step) {
+  const result = spawnSync(process.execPath, [NPM_CLI, "run", "-s", step], {
+    cwd: ROOT,
     encoding: "utf8",
-    shell: process.platform === "win32",
     maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
   });
-  const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
-  return { ok: result.status === 0, output: result.error ? String(result.error) : output };
+  if (result.error) {
+    return { ok: false, output: String(result.error) };
+  }
+  return { ok: result.status === 0, output: (result.stdout ?? "") + (result.stderr ?? "") };
+}
+
+function notify(message) {
+  process.stdout.write(`${JSON.stringify({ systemMessage: message })}\n`);
 }
 
 function fail(stopHookActive, summary, detail) {
   if (stopHookActive) {
     // Already sent back once: stop looping, but make sure the person sees it.
-    process.stdout.write(
-      `${JSON.stringify({ systemMessage: `Stop hook: ${summary} The agent was sent back once and it still fails.` })}\n`,
-    );
+    notify(`Stop hook: ${summary} The agent was sent back once and it still fails.`);
     process.exit(0);
   }
   process.stderr.write(`Stop blocked: ${summary}\nFix it, then finish. Output:\n${detail}\n`);
@@ -134,44 +156,47 @@ async function main() {
     // Run the checks anyway; only stop_hook_active comes from the input.
   }
   const stopHookActive = input.stop_hook_active === true;
-  const root = process.env.CLAUDE_PROJECT_DIR || input.cwd || process.cwd();
-  const git = makeGit(root);
+
+  if (!GIT_BIN) {
+    notify("Stop hook: git not found in standard locations; verification skipped.");
+    return;
+  }
 
   let changed;
-  let cacheFile;
   let print;
   try {
-    changed = changedPaths(git);
+    changed = changedPaths();
     if (changed.length === 0) {
       return;
     }
-    cacheFile = path.resolve(root, git(["rev-parse", "--git-path", "island-stop-verify"]).trim());
-    print = fingerprint(git, root);
+    print = fingerprint();
   } catch {
-    process.stderr.write("stop-verify: not a git checkout or git is unavailable; skipping checks.\n");
+    notify("Stop hook: not a git checkout; verification skipped.");
     return;
   }
 
-  if (fs.existsSync(cacheFile) && fs.readFileSync(cacheFile, "utf8").trim() === print) {
+  if (fs.existsSync(CACHE_FILE) && fs.readFileSync(CACHE_FILE, "utf8").trim() === print) {
     return;
   }
 
-  if (!fs.existsSync(path.join(root, "node_modules"))) {
+  if (!fs.existsSync(path.join(ROOT, "node_modules"))) {
     fail(stopHookActive, "dependencies are not installed, so the checks cannot run.", "Run `npm ci` first.");
+  }
+  if (!NPM_CLI) {
+    notify("Stop hook: npm not found next to node; verification skipped. Run the AGENTS.md Verify commands by hand.");
+    return;
   }
 
   for (const step of STEPS) {
-    const { ok, output } = runStep(root, step);
+    const { ok, output } = runStep(step);
     if (!ok) {
-      fail(
-        stopHookActive,
-        `\`npm run ${step}\` failed (code changed in ${changed.length} file(s)).`,
-        tail(output, TAIL_LINES),
-      );
+      const summary = `\`npm run ${step}\` failed (code changed in ${changed.length} file(s)).`;
+      fail(stopHookActive, summary, tail(output, TAIL_LINES));
     }
   }
 
-  fs.writeFileSync(cacheFile, `${print}\n`);
+  fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true });
+  fs.writeFileSync(CACHE_FILE, `${print}\n`);
 }
 
 await main();
