@@ -270,6 +270,72 @@ check("Dependency ranges pinned to a major version (no *, latest, x, or open-end
   assertNoHits(hits, 'Pin a major version, e.g. "^1.18.0":');
 });
 
+check("Agent instruction pointers (each CLAUDE.md is exactly '@AGENTS.md', beside an AGENTS.md)", () => {
+  // Claude Code loads CLAUDE.md, other agents load AGENTS.md. One source of truth:
+  // CLAUDE.md only imports its sibling. (A line like "@see AGENTS.md" imports nothing.)
+  const skip = new Set([".git", "node_modules", "build", "coverage", ".agent-notes"]);
+  const dirsWith = { "AGENTS.md": new Set(), "CLAUDE.md": new Set() };
+  const walk = (rel) => {
+    for (const entry of fs.readdirSync(path.join(ROOT, rel || "."), { withFileTypes: true })) {
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory() && !skip.has(entry.name)) {
+        walk(child);
+      } else if (entry.isFile() && entry.name in dirsWith) {
+        dirsWith[entry.name].add(rel || ".");
+      }
+    }
+  };
+  walk("");
+  const hits = [];
+  for (const dir of [...dirsWith["CLAUDE.md"]].sort()) {
+    const rel = dir === "." ? "CLAUDE.md" : `${dir}/CLAUDE.md`;
+    if (readSource(rel).trim() !== "@AGENTS.md") {
+      hits.push(`${rel}: must contain only '@AGENTS.md' (put the rules in AGENTS.md)`);
+    }
+    if (!dirsWith["AGENTS.md"].has(dir)) {
+      hits.push(`${rel}: no AGENTS.md beside it to import`);
+    }
+  }
+  for (const dir of [...dirsWith["AGENTS.md"]].sort()) {
+    if (!dirsWith["CLAUDE.md"].has(dir)) {
+      const rel = dir === "." ? "CLAUDE.md" : `${dir}/CLAUDE.md`;
+      hits.push(`${rel}: missing; create it containing '@AGENTS.md' so Claude Code loads these rules`);
+    }
+  }
+  assertNoHits(hits, "CLAUDE.md files must be one-line pointers to their AGENTS.md:");
+});
+
+check("Env vars documented (every ISLAND_*/ROUTER_* name in src/ appears in README.md)", () => {
+  // Names that look like env vars but are not settings a person can set.
+  const NOT_SETTINGS = new Map([
+    ["ROUTER_BUSY", "AxiError code (src/cli/session.ts)"],
+    ["ROUTER_REJECTED", "AxiError code (src/cli/session.ts)"],
+    ["ISLAND_GRAFANA_PASSWORD_PENDING", "internal marker the installer writes to .env"],
+  ]);
+  const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
+  const names = new Map();
+  for (const rel of listTsFiles("src")) {
+    const code = stripComments(readSource(rel));
+    const re = /["'`]((?:ISLAND|ROUTER)_[A-Z0-9_]+)["'`]|\benv\.((?:ISLAND|ROUTER)_[A-Z0-9_]+)\b/g;
+    for (const m of code.matchAll(re)) {
+      const name = m[1] ?? m[2];
+      if (!names.has(name)) {
+        names.set(name, `${rel}:${lineAt(code, m.index)}`);
+      }
+    }
+  }
+  const hits = [];
+  for (const [name, where] of [...names].sort()) {
+    if (!NOT_SETTINGS.has(name) && !readme.includes(`\`${name}\``)) {
+      hits.push(`${name}  (first used at ${where})`);
+    }
+  }
+  assertNoHits(
+    hits,
+    "Document these in the README env-var table (or, if one is not a setting, add it to NOT_SETTINGS in this script with the reason):",
+  );
+});
+
 check("Built binaries exist and start with Node shebang", () => {
   const pkg = readPackageJson();
   assert(
