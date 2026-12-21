@@ -134,6 +134,15 @@ function runStep(step) {
   return { ok: result.status === 0, output: (result.stdout ?? "") + (result.stderr ?? "") };
 }
 
+/** Last passing fingerprint, or "" (read without a separate exists check: no race). */
+function readCache() {
+  try {
+    return fs.readFileSync(CACHE_FILE, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
 function notify(message) {
   process.stdout.write(`${JSON.stringify({ systemMessage: message })}\n`);
 }
@@ -175,7 +184,7 @@ async function main() {
     return;
   }
 
-  if (fs.existsSync(CACHE_FILE) && fs.readFileSync(CACHE_FILE, "utf8").trim() === print) {
+  if (readCache() === print) {
     return;
   }
 
