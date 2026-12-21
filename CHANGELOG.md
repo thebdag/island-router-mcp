@@ -8,6 +8,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+### Changed
+- Contributor and agent rules moved from `CODING-STANDARDS.md` (removed) into a short root `AGENTS.md`, folder `AGENTS.md` files (`src/core`, `src/cli`, `src/parsers`, `src/installer`, `test`), and on-demand references in `docs/standards/`. `CLAUDE.md` now imports `AGENTS.md` with `@AGENTS.md`; its old `@see` line loaded nothing. Agents follow a human-gated Learning Loop instead of appending to rule files.
+- `npm run verify:invariants` checks more rules: no `configure terminal` anywhere in `src/`, pure parsers, one show allowlist, no SSH code in the MCP adapter, CLI or ADK agents, no `any` / `@ts-ignore`, no `console.log`, pinned dependency ranges, no tracked `node_modules/`, `coverage/` or `.DS_Store`, a committed `package-lock.json`, every `CLAUDE.md` being only `@AGENTS.md` beside an `AGENTS.md`, and every `ISLAND_*` / `ROUTER_*` setting in `src/` documented in README.
+- New CI check: PR titles must follow Conventional Commits. Contributions no longer need a DCO sign-off line; they are accepted under the MIT License (inbound = outbound).
+- Claude Code project settings (`.claude/settings.json`): a Stop hook runs typecheck, build, invariants and tests when code changed; edits to rule files ask a human first; agents may not read or edit `.env` files.
+
 ### Security
 - Bumped `hono` to 4.13.27 and `@hono/node-server` to 2.1.13 to clear nine published advisories (GHSA-35wx-x9pq-979x, GHSA-4g8q-x826-x59j, GHSA-j3r2-rrfw-mq2r, GHSA-w7f3-43qv-6mx9, GHSA-wc4m-2pcm-27j4, GHSA-fchq-xxfc-3c5m, GHSA-9p9w-j23h-x3px, GHSA-v58w-qm4h-mqpq, GHSA-v7w6-2782-mvq5).
 

@@ -10,23 +10,23 @@
 | --- | --- |
 | Stack | TypeScript · Node 22+ · ESM · ssh2 · Zod · MCP SDK · axi-sdk-js |
 | Surfaces | MCP (`island-mcp-server`) · AXI CLI (`island-axi`) |
-| Agent docs | `AGENTS.md` → this file → `CODING-STANDARDS.md` → `CHANGELOG.md` |
+| Agent docs | `AGENTS.md` (root + per folder) → this file → `docs/standards/` (on demand) |
 | Skills | `.agent/skills/` (also `.agents/skills/` symlink) |
 
 ## Directory Structure
 
 ```
 island-router-mcp/
-├── AGENTS.md / CLAUDE.md     # Agent entrypoints
+├── AGENTS.md / CLAUDE.md     # Agent entrypoints (CLAUDE.md imports AGENTS.md; folders have their own)
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
 ├── SECURITY.md
 ├── REPOMAP.md                # ← You are here
-├── CODING-STANDARDS.md
 ├── CHANGELOG.md
 ├── README.md
 │
-├── .github/                  # GitHub Actions (CI, CodeQL, Scorecard, OIDC Release), Dependabot, issue/PR templates
+├── .github/                  # GitHub Actions (CI, PR title, CodeQL, Scorecard, OIDC Release), Dependabot, issue/PR templates
+├── .claude/settings.json     # Claude Code hooks: verify on Stop, human gate on rule-file edits
 ├── .agent/skills/            # Primary skill tree (Cursor / Antigravity)
 ├── .agents/skills/           # → symlink to ../.agent/skills (Codex / OpenCode)
 ├── skills/island-axi/        # Installable AXI skill (npx skills add …)
@@ -48,6 +48,8 @@ island-router-mcp/
 │   ├── server.ts             # MCP stdio entrypoint
 │   ├── mcpServer.ts          # Thin MCP adapter (4 meta-tools)
 │   ├── devices.ts            # Shared inventory
+│   ├── credentialStore.ts    # OS keychain access for router passwords
+│   ├── safePath.ts           # Confines local file paths (audit log, lock dir)
 │   ├── allowedCommands.ts    # Shared show allowlist (edit once)
 │   ├── islandSsh.ts          # SSH interactive shell
 │   ├── cli/                  # island-axi presentation + guided installer bin
@@ -69,12 +71,16 @@ island-router-mcp/
 │   └── parsers/              # Pure CLI → typed data
 │
 ├── scripts/                  # Zero-dependency CI/release helpers (invariants, pack smoke test, coverage, changelog)
+│   └── agent-hooks/          # Claude Code hook scripts
+├── docs/
+│   ├── standards/            # Deep references: Island CLI, SSH transport, write results
+│   └── prd/                  # Product requirement docs
 ├── test/                     # vitest (no live router required)
 │   ├── helpers/              # shared test helpers (installer prompt scripting)
 │   └── live/                 # opt-in read-only real-router suite (`npm run test:live`)
 ├── devices.example.json
 ├── devices.json              # gitignored
-├── package.json              # bins: island-router-mcp, island-mcp-server, island-axi
+├── package.json              # bins: island-router-mcp, island-mcp-server, island-axi, island-agent
 └── build/                    # tsc output (gitignored)
 ```
 
@@ -128,7 +134,7 @@ island-router-mcp/
 | `configure … --confirm` | Writes |
 | `setup hooks` | SessionStart ambient context |
 
-Full action tables: `CODING-STANDARDS.md`.
+Live action list: `island_actions` (MCP) or `island-axi --help`; source: `src/core/actionCatalog.ts`.
 
 ## Skills catalog
 
@@ -150,26 +156,6 @@ Index: `.agent/skills/README.md`.
 
 **Write:** read-only check → validate → global-prompt config cmd → `assertCliSuccess` → `write memory` → verify show → structured result (audited)
 
-## Extend checklist (summary)
+## Extending and verifying
 
-1. Parser (if needed) in `src/parsers/`
-3. **Core handler** in `src/core/query.ts` or `configure.ts` (+ dispatch)
-4. **Catalog spec** in `src/core/actionCatalog.ts` (MCP discovery / slim invoke)
-5. MCP: action already flows if added to `QUERY_ACTIONS` / `CONFIGURE_ACTIONS` + catalog
-6. AXI: presentation command in `src/cli/commands/` + register + `help.ts`
-7. Allowlist only via `src/allowedCommands.ts`
-8. Docs: `CODING-STANDARDS.md`, `CHANGELOG.md`, skills if UX changed
-9. `npm run build && npm test`
-
-See `AGENTS.md` for the full decision tree and definition of done.
-
-## Build & Run
-
-```bash
-npm install && npm run typecheck && npm run build
-npm test
-npm run test:coverage
-npm run verify:invariants && npm run verify:pack
-npm start
-node build/cli/island-axi.js
-```
+Steps for a new action: `src/core/AGENTS.md`. Build, test and check commands: `AGENTS.md` → Verify.

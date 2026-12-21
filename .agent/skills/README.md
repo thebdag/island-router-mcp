@@ -12,6 +12,6 @@ Primary skill tree for this repo. Codex / OpenCode also resolve `.agents/skills/
 | [`skill-network-traffic-etl`](./skill-network-traffic-etl/SKILL.md) | Analytics | Island Router traffic ETL |
 | [`skill-observability-pipeline`](./skill-observability-pipeline/SKILL.md) | DevOps | Island Router syslog → Grafana |
 
-Installable copy of the AXI skill also lives at `skills/island-axi/` (keep in sync with `.agent/skills/island-axi/`).
+Installable copy of the AXI skill also lives at `skills/island-axi/` (CI checks that the two copies match).
 
 See [`AGENTS.md`](../../AGENTS.md) for workflow.

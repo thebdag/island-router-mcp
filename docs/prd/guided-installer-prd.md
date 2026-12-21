@@ -85,7 +85,7 @@ An operator can initiate setup in a single command (`npx island-router-mcp`) fro
   - *Acceptance Criteria*: Given a user running `npx island-router-mcp` from `/tmp` or any working directory, when setup completes with default paths, then `~/.island-router/devices.json` and `~/.island-router/.env` exist and `resolveLocalPath()` accepts them without throwing `PathAccessError`.
 
 - **REQ-003** [MUST NOT]: The `island-axi` operational commands and `island-mcp-server` stdio entrypoint MUST NOT trigger interactive wizard prompts under any condition.
-  - *Rationale*: Preserves strict AXI and MCP non-interactive agent contracts defined in `AGENTS.md` and `CODING-STANDARDS.md`.
+  - *Rationale*: Preserves strict AXI and MCP non-interactive agent contracts defined in `AGENTS.md` and `src/cli/AGENTS.md`.
   - *Acceptance Criteria*: Given missing or incomplete configuration, when `island-axi status` or `island-mcp-server` executes, then it returns a structured `AxiError` or MCP error immediately without blocking on `stdin`.
 
 ### 6.2 Delightful & Colourful Guided UX
@@ -121,7 +121,7 @@ An operator can initiate setup in a single command (`npx island-router-mcp`) fro
   - *Acceptance Criteria*: Given reachable router credentials (or mocked `withSession()`), when the connectivity probe succeeds, then the spinner resolves with the router's parsed firmware version and hostname.
 
 - **REQ-011** [MUST]: The Guided Installer MUST persist device metadata to `<configRoot>/devices.json` and sensitive credentials (`ROUTER_PASS` or `ROUTER_KEY`, single-quoted when containing `!`, `@`, `^`, `&`, or whitespace) to `<configRoot>/.env`, enforcing POSIX mode `0600` on `.env`.
-  - *Rationale*: Matches `CODING-STANDARDS.md` password-quoting rules and keeps plaintext secrets out of `devices.json`.
+  - *Rationale*: Matches the README password-quoting guidance and keeps plaintext secrets out of `devices.json`.
   - *Acceptance Criteria*: Given a password `p@ss!w^rd&1`, when the installer writes `~/.island-router/.env`, then the file contains `ROUTER_PASS='p@ss!w^rd&1'`, `devices.json` contains zero password fields, and `fs.statSync(envPath).mode & 0o777 === 0o600` on POSIX systems.
 
 - **REQ-012** [MUST NOT]: The Guided Installer MUST NOT print plaintext router passwords, SSH private key material, or Grafana admin passwords to stdout (outside an explicit one-time credential reveal confirmation), stderr, or log files.
@@ -157,7 +157,7 @@ An operator can initiate setup in a single command (`npx island-router-mcp`) fro
   - *Acceptance Criteria*: Given a working Docker daemon (or mocked Docker runner + HTTP health server), when the local Grafana flow runs, then all five config artifacts exist under `~/.island-router/observability/`, `.env` stores a non-default `GRAFANA_ADMIN_PASSWORD`, `docker compose up -d` succeeds, and both health probes return HTTP `200`.
 
 - **REQ-019** [MUST]: When Grafana observability is enabled and router SSH connectivity is available, the Guided Installer MUST request explicit operator confirmation before configuring syslog forwarding on the Island Router via `configSyslog()` in `src/core/configure.ts` (issuing `syslog server <ip>[:<port>]`, numeric `syslog level <0-7>`, `syslog protocol <udp|tcp>`, `write memory`, and `show syslog` verification from the global prompt without `configure terminal`).
-  - *Rationale*: Enforces Island Router write-safety rules from `AGENTS.md` and `CODING-STANDARDS.md` while automating end-to-end log ingestion.
+  - *Rationale*: Enforces Island Router write-safety rules from `src/core/AGENTS.md` and `docs/standards/write-safety.md` while automating end-to-end log ingestion.
   - *Acceptance Criteria*: Given operator confirmation to push syslog settings to receiver `192.168.2.50:1514` at level `6` (`udp`), when the step executes, then `configSyslog()` is invoked with numeric level `6`, `write memory` persists the change, and verified `show syslog` output is shown; if declined, zero write commands are sent to the router.
 
 - **REQ-020** [MAY]: The Guided Installer MAY allow the operator to customize the syslog receiver port (default `1514` for rootless local Promtail or `514` for external receivers), numeric syslog severity level (`0`–`7`, default `6`), and Loki retention period (default `30d`).
@@ -257,7 +257,7 @@ Key integration invariants with existing repository modules:
 2. **Package Publication Prep**: Rename `package.json` `"name"` from `"island-mcp-server"` to `"island-router-mcp"`, remove `"private": true`, remove `posthog-node` and PostHog-only `@opentelemetry/*` dependencies along with `src/posthog.ts` and `src/posthogLogs.ts`, register `"island-router-mcp": "./build/cli/install.js"` alongside `"island-mcp-server"` and `"island-axi"` in `bin`, include `build/` and `skills/` in `files`, and verify via `npm pack --dry-run` that secrets (`devices.json`, `.env`) are excluded from the tarball.
 3. **Phased Release**:
    - *Phase 1*: Implement `src/installer/`, unit/integration tests, and `devices.ts` fallback; verify locally via `npm pack` + `npx`.
-   - *Phase 2*: Publish `0.6.0` (or `1.0.0`) to npm registry and update `README.md`, `CHANGELOG.md`, `REPOMAP.md`, `CODING-STANDARDS.md`, and `.agent/skills/island-axi/SKILL.md` (mirrored to `skills/island-axi/SKILL.md`).
+   - *Phase 2*: Publish `0.6.0` (or `1.0.0`) to npm registry and update `README.md`, `CHANGELOG.md`, `REPOMAP.md`, and `.agent/skills/island-axi/SKILL.md` (mirrored to `skills/island-axi/SKILL.md`).
 4. **Rollback**: Because the installer writes backups of AI host configs and isolates all new files under `~/.island-router/`, operators can revert by restoring `<config>.bak.<timestamp>` and deleting `~/.island-router/`.
 
 ### 10.2 Requirement Traceability Matrix

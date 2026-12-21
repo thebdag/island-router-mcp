@@ -1,120 +1,93 @@
 # AGENTS.md
 
-Orientation for AI coding agents working in **island-router-mcp**.
+Instructions for AI coding agents in **island-router-mcp**: an unofficial MCP server and agent CLI (`island-axi`) that manage Island Routers over SSH. Not affiliated with Island Technology Inc.
 
-## Read first (in order)
+Folder rules live in the nearest `AGENTS.md`: `src/core/`, `src/cli/`, `src/parsers/`, `src/installer/`, `test/`. Rules with no exceptions are code, not prose: `npm run verify:invariants`, tests, and CI.
 
-1. **This file** — how to work here
-2. [`REPOMAP.md`](REPOMAP.md) — layout, entrypoints, architecture
-3. [`CODING-STANDARDS.md`](CODING-STANDARDS.md) — conventions + Island CLI gotchas
-4. [`CHANGELOG.md`](CHANGELOG.md) — what changed recently
-
-Deep references (load on demand via skills):
-
-| Need | Skill / path |
-| --- | --- |
-| Agent shell CLI (`island-axi`) | `.agent/skills/island-axi/SKILL.md` or `skills/island-axi/SKILL.md` |
-| AXI design principles | `.agent/skills/axi/SKILL.md` · [axi.md](https://axi.md/) |
-| Full Island Router CLI (fw 2.3.2 - 4.1) | `.agent/skills/island-router-cli/SKILL.md` |
-
-Skill roots: `.agent/skills/` (primary) and `.agents/skills/` (symlink — Codex/OpenCode compatible).
-
-## Architecture: core + thin surfaces
+## Layout
 
 ```
-island-axi (primary for agents)     MCP (optional adapter)
-        └─────────────┬─────────────┘
-                      ▼
-                 src/core/          ← add router actions HERE
-         (query.ts, configure.ts, actionCatalog.ts, session, validate)
-                      │
-        devices · islandSsh · parsers · allowedCommands
+src/core/          shared router actions: add capabilities here
+src/cli/           island-axi presentation (+ install.ts, the setup wizard bin)
+src/installer/     guided setup wizard (the only interactive code)
+src/parsers/       pure CLI text → typed data
+src/agents/        optional Google ADK workflows (island-agent)
+src/server.ts      MCP stdio entrypoint · src/mcpServer.ts thin MCP adapter
+src/islandSsh.ts   SSH shell sessions · src/allowedCommands.ts show allowlist · src/devices.ts inventory
+test/              vitest, no router needed · test/live/ opt-in real-router suite
+scripts/           CI checks, release helpers, agent hooks
+docs/standards/    deep references (load on demand)
 ```
 
-| Surface | Entrypoint | Role | Writes guarded by |
-| --- | --- | --- | --- |
-| **AXI CLI** | `island-axi` / `node build/cli/island-axi.js` | **Primary** agent interface (TOON) | `--confirm` |
-| **MCP** | `node build/server.js` | Thin adapter for MCP-only hosts | `confirmation_phrase: "apply_change"` |
+Full map: `REPOMAP.md`.
 
-What both surfaces cannot do (Island app-only objects, settings with no action, raw commands): README → "What it cannot do".
-
-Shared core (`src/core/`):
-
-- `query.ts` / `configure.ts` — all router actions (`dispatchQuery`, `dispatchConfigure`)
-- `actionCatalog.ts` — MCP discovery (list/describe/param pick + error schemas)
-- `session.ts` (per-router mutex, MCP session pool) / `routerLock.ts` (cross-process lock file) / `validate.ts` / `syslog.ts`
-- `cliErrors.ts` (stop before `write memory` on router errors) / `audit.ts` / `readOnly.ts`
-- Plus `src/devices.ts`, `islandSsh.ts`, `parsers/*`, `allowedCommands.ts`
-
-When you add a capability: implement once in `src/core/`, add an `ActionSpec` in `actionCatalog.ts`, then wire MCP enums + AXI command presentation.
-
-## Critical Island CLI rules (do not violate)
-
-- **Not Cisco IOS.** Config commands run from the **global** prompt. Do **not** wrap with `configure terminal` / `end`.
-- `end` only exits **interface** context.
-- Syslog levels are **numeric 0–7**, never string names (`info`, `warning`).
-- SSH must use interactive `shell()` + `terminal length 0` (see `islandSsh.ts`).
-- Persist config with `write memory` after mutations.
-
-## How to extend (decision tree)
-
-```
-New router capability?
-├─ Read-only?
-│  ├─ Parser in src/parsers/ (if structured)
-│  ├─ Handler + dispatchQuery case in src/core/query.ts
-│  ├─ ActionSpec in src/core/actionCatalog.ts (name, summary, params, example)
-│  ├─ MCP: QUERY_ACTIONS enum (server imports from core); do not add invoke fields
-│  ├─ AXI: present in src/cli/commands/ + island-axi.ts + help.ts
-│  └─ Allowlist: src/allowedCommands.ts if raw show
-└─ Write?
-   ├─ Handler + dispatchConfigure in src/core/configure.ts
-   ├─ Validate in core/validate (before SSH)
-   ├─ ActionSpec in src/core/actionCatalog.ts
-   ├─ MCP: CONFIGURE_ACTIONS + confirmation_phrase; params via catalog
-   ├─ AXI: configure <kebab> + --confirm presentation
-   └─ Global prompt → assertCliSuccess (ConfigStep) → write memory → verify
-```
-
-## Commands agents should run
+## Verify
 
 ```bash
-npm install
-npm run typecheck          # tsc across src/ and test/
-npm run build              # required before running bins
+npm ci                     # install exactly what package-lock.json pins
+npm run typecheck          # tsc over src/ and test/
+npm run build              # required before running bins and verify:invariants
 npm test                   # vitest unit tests
-npm run test:coverage      # vitest with v8 coverage report
-# ISLAND_LIVE_TEST=1 npm run test:live   # opt-in, read-only, needs a reachable router (humans only)
-npm run verify:invariants  # repo/skill/CLI invariant checks
-npm run verify:pack        # isolated npm pack + binary smoke test
-npm start                  # MCP server (stdio)
-node build/cli/island-axi.js          # AXI home (devices + help)
-node build/cli/island-axi.js --help
+npm run verify:invariants  # repo rules: scripts/verify-repo-invariants.mjs
+npm run test:coverage      # CI gate: ≥ 80% statements
+npm run verify:pack        # packed tarball + bin smoke test
 ```
 
-Secrets: router password in the OS keychain (`src/credentialStore.ts`, service `island-router-mcp`, account `router:<device id>`; the optional read-only login uses `router:<device id>:read`), else `ROUTER_PASS` / `ROUTER_KEY` (`ROUTER_READ_PASS` / `ROUTER_READ_KEY` for the read-only login). Reads go through `withReadSession` + `runRead`/`runReads` (`src/core/reads.ts`); writes stay on `withSession` with the admin login. Tests run with `ISLAND_KEYCHAIN=off` and inject an in-memory store; never touch the real keychain in tests. The only exception is the opt-in live suite (`test/live/`, `npm run test:live`), which a person runs against their own router with their saved password; it is never part of `npm test` or CI and is read-only. Never commit secrets.
+`npm run test:live` talks to a real router: humans only. In Claude Code, a Stop hook runs typecheck, build, invariants and tests when code changed (`.claude/settings.json`).
 
-## Definition of done (agent PRs)
+## Architecture
 
-- [ ] `npm run typecheck`, `npm run build`, `npm test`, and `npm run verify:invariants` pass
-- [ ] Action implemented in `src/core/` (not duplicated in MCP/CLI)
-- [ ] `ActionSpec` added in `src/core/actionCatalog.ts` (MCP discovery)
-- [ ] MCP + AXI surfaces wired to the new core action
-- [ ] Allowlist only in `src/allowedCommands.ts`
-- [ ] No `configure terminal` in new config paths
-- [ ] `CHANGELOG.md` updated under Unreleased or next version
-- [ ] Action inventory in `CODING-STANDARDS.md` updated if actions added
-- [ ] Skills updated if agent-facing usage changed (`island-axi` / `island-router-cli`)
+- Implement each router action once in `src/core/`, add its `ActionSpec` in `src/core/actionCatalog.ts`, then wire both surfaces: MCP and `island-axi`. Steps: `src/core/AGENTS.md`.
+- MCP keeps 4 progressive meta-tools (`island_list_devices`, `island_actions`, `island_query`, `island_configure`). A new action adds no tool and no per-action invoke fields.
+- The Island Router is **not Cisco IOS**: config commands run at the global prompt (never `configure terminal`), `end` only leaves interface context, syslog levels are numeric 0–7, and changes persist only after `write memory`. Details: `docs/standards/island-cli.md`.
 
-## Prefer
+## Naming
 
-- Small, focused diffs; reuse parsers and `withSession`
-- AXI principles for CLI: TOON (via axi-sdk-js), minimal fields, truncation + `--full`, definitive empty states, contextual `help[]`
-- Meta-tools on MCP (do not add a new top-level tool per action)
+| Thing | Convention | Example |
+| --- | --- | --- |
+| Files | `camelCase.ts`; bin entry files may match the bin name | `islandSsh.ts`, `cli/island-axi.ts` |
+| Types / interfaces | `PascalCase` | `DeviceConfig` |
+| Constants | `UPPER_SNAKE_CASE` | `ALLOWED_SHOW_COMMANDS` |
+| MCP tools | `island_` + `snake_case` | `island_query` |
+| Core actions | `snake_case` | `add_dhcp` |
+| AXI commands | `kebab-case` | `config-diff` |
 
-## Avoid
+## Secrets
 
-- Interactive prompts in CLI or MCP
-- Logging passwords / writing secrets to stdout
-- Silent unknown flags (fail loud)
-- Duplicating allowlists or device loaders
+Router passwords live in the OS keychain (`src/credentialStore.ts`, service `island-router-mcp`), else `ROUTER_PASS` / `ROUTER_KEY` (`ROUTER_READ_PASS` / `ROUTER_READ_KEY` for the read-only login). Never log, print or commit them.
+
+## Judgment
+
+- Small, focused diffs. Reuse parsers, `withSession` / `withReadSession`, and validators.
+- No interactive prompts outside `src/installer/`. Unknown flags and bad input fail loudly.
+- Keep dependencies minimal: no HTTP frameworks, ORMs, telemetry SDKs or utility libraries without a strong reason.
+- PR titles (squash-merged into `main`) use Conventional Commits: `type(scope): summary` with type `feat`, `fix`, `docs`, `refactor`, `chore`, `test`, `perf`, `ci`, `build` or `revert`.
+
+## Definition of done
+
+- The Verify commands pass, and every feature or fix has a Vitest test in `test/`.
+- `CHANGELOG.md` is updated under `[Unreleased]` for any user- or agent-visible change.
+- Agent-facing CLI changes update `src/cli/help.ts` and both copies of the `island-axi` skill.
+- `README.md` / `REPOMAP.md` are updated when public usage or layout changes.
+
+## Deep references
+
+| Need | Where |
+| --- | --- |
+| Island CLI semantics, syntax gotchas, show allowlist | `docs/standards/island-cli.md`, `.agent/skills/island-router-cli/SKILL.md` |
+| SSH transport (`islandSsh.ts`, sessions, locks) | `docs/standards/ssh-transport.md` |
+| Write results (`saveChange`, `verified`, `warning`) and audit | `docs/standards/write-safety.md` |
+| Operating or extending `island-axi` | `.agent/skills/island-axi/SKILL.md` |
+| AXI CLI design | `.agent/skills/axi/SKILL.md` |
+| What the tools cannot do | `README.md` → "What it cannot do" |
+
+Skill roots: `.agent/skills/` and `.agents/skills/` (symlink).
+
+## Learning Loop
+
+- Do not append directly to `AGENTS.md` or any standing rule file during a task.
+- Log candidate learnings only in the current PR description or a temporary, gitignored session note.
+- At task completion or PR review, propose at most 3 concrete promotions: a linter/hook for invariants, or a 1-2 line edit to the narrowest `AGENTS.md` for recurring judgment calls.
+- Apply promotions only after human approval.
+
+Standing rule files: every `AGENTS.md` and `CLAUDE.md`, and `docs/standards/`. Session notes go in `.agent-notes/` (gitignored). PRs have a "Candidate learnings" section. In Claude Code, editing a standing rule file asks a human first.

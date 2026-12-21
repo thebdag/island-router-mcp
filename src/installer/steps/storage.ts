@@ -44,7 +44,7 @@ function formatQuoteFreeValue(value: string): string {
 /**
  * Format an environment variable value safely for `.env` files.
  * Values containing `!`, `@`, `^`, `&`, or whitespace are single-quoted per
- * CODING-STANDARDS.md and REQ-011. The `dotenv` dialect (default) picks the quoting
+ * REQ-011 (docs/prd/guided-installer-prd.md). The `dotenv` dialect (default) picks the quoting
  * style that `dotenv.parse` reads back exactly, and throws when none can.
  */
 export function formatEnvValue(value: string, dialect: EnvDialect = "dotenv"): string {
