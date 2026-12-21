@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), version
 
 ## [Unreleased]
 
+### Security
+- Bumped `hono` to 4.13.27 and `@hono/node-server` to 2.1.13 to clear nine published advisories (GHSA-35wx-x9pq-979x, GHSA-4g8q-x826-x59j, GHSA-j3r2-rrfw-mq2r, GHSA-w7f3-43qv-6mx9, GHSA-wc4m-2pcm-27j4, GHSA-fchq-xxfc-3c5m, GHSA-9p9w-j23h-x3px, GHSA-v58w-qm4h-mqpq, GHSA-v7w6-2782-mvq5).
+
 ---
 
 ## [0.9.0] — 2026-12-15

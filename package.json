@@ -71,11 +71,11 @@
     }
   },
   "overrides": {
-    "@hono/node-server": "^2.1.6",
+    "@hono/node-server": "^2.1.13",
     "ajv": "^8.20.0",
     "cross-spawn": "^7.0.7",
     "glob": "^14.0.6",
-    "hono": "^4.13.16",
+    "hono": "^4.13.27",
     "jose": "^6.2.5",
     "minimatch": "^11.0.8",
     "raw-body": "^4.0.0",
