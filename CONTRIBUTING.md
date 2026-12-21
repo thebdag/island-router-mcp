@@ -1,6 +1,6 @@
 # Contributing
 
-This project is designed for humans and coding agents. Start with [`AGENTS.md`](AGENTS.md), then [`REPOMAP.md`](REPOMAP.md) and [`CODING-STANDARDS.md`](CODING-STANDARDS.md).
+This project is designed for humans and coding agents. Start with [`AGENTS.md`](AGENTS.md) (rules, commands, definition of done), then [`REPOMAP.md`](REPOMAP.md) (layout).
 
 ## Setup
 
@@ -22,34 +22,12 @@ Every pull request that adds a feature or fixes a bug must include corresponding
 
 Signed git tags (`git tag -s vX.Y.Z -m "vX.Y.Z"`) trigger `.github/workflows/release.yml`, which validates tag/version parity, runs the full verification + tarball smoke gate, publishes to npm via Trusted Publishing (OIDC + SLSA provenance), and creates an immutable GitHub Release with `CHANGELOG.md` notes, `SHA256SUMS.txt`, and Sigstore provenance bundles. You can run a safe dry-run anytime via the workflow's `workflow_dispatch` trigger (`dry_run: true`).
 
-## Surfaces
+## Commits and licensing
 
-- **Core** — `src/core/` (implement router actions here)
-- **AXI CLI (primary)** — `node build/cli/island-axi.js` / `island-axi`
-- **MCP (adapter)** — `npm start` → `build/server.js`
+PRs are squash-merged, so the PR title becomes the commit message. It must follow [Conventional Commits](https://www.conventionalcommits.org/), e.g. `fix(ntp): read the fw 4.1.1 source table`; CI checks it. Allowed types are listed in [`AGENTS.md`](AGENTS.md) → Judgment.
 
-Wire both surfaces to core; do not duplicate SSH logic. Allowlist: `src/allowedCommands.ts`.
-
-## Docs to update with code
-
-| Change | Update |
-| --- | --- |
-| New query/configure action | `CODING-STANDARDS.md` inventory, `CHANGELOG.md`, often `README.md` |
-| New CLI command | `src/cli/help.ts`, `skills/island-axi/SKILL.md`, `.agent/skills/island-axi/SKILL.md` |
-| Layout / architecture | `REPOMAP.md` |
-| Agent workflow | `AGENTS.md` |
-
-## Commits & Developer Certificate of Origin (DCO)
-
-Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `refactor:`, `chore:`, `test:`.
-
-All contributions must include a [Developer Certificate of Origin (DCO 1.1)](https://developercertificate.org/) sign-off line certifying you have the right to submit the code under the project's MIT license:
-
-```bash
-git commit -s -m "feat: add parser test"
-# Adds: Signed-off-by: Your Name <you@example.com>
-```
+By opening a pull request you confirm that you have the right to submit the contribution and that it is licensed under the project's [MIT License](LICENSE) (inbound = outbound). No sign-off line is required.
 
 See [`GOVERNANCE.md`](GOVERNANCE.md) for project roles and decision-making, and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) for community guidelines.
 
-Never commit `devices.json`, `build/`, or secrets.
+Never commit `devices.json`, `.env`, `build/`, or secrets (`npm run verify:invariants` fails on tracked ones).

@@ -33,6 +33,8 @@ coverage/
 
 # Agent / AI data (local only)
 .gemini/
+.agent-notes/
+.claude/settings.local.json
 
 # Python (discovery scripts)
 __pycache__/
